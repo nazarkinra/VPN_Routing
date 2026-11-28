@@ -65,13 +65,37 @@ public class VpnFragment extends Fragment implements RoutingVpnService.Listener,
     private RecyclerView list;
     private ObjectAnimator pulse;
 
+    /** Пинг выбранного сервера, показанный в списке (служба перемеряет его сама раз в минуту). */
+    private Long shownActivePing;
+
     private final Runnable tick = new Runnable() {
         @Override
         public void run() {
             updateDetail();
+            refreshPings();
             ticker.postDelayed(this, 1000);
         }
     };
+
+    /**
+     * Пинг обновляется сам (issue #10): строка выбранного сервера — когда служба перемерила задержку,
+     * весь список — при открытии экрана и затем раз в 10 минут, пока экран открыт.
+     */
+    private void refreshPings() {
+        if (store == null || adapter == null) return;
+        ServerStore.Server active = store.findByUrl(settings.getVlessUrl());
+        if (active != null) {
+            Long ping = store.ping(active.id);
+            if (ping != null && !ping.equals(shownActivePing)) {
+                shownActivePing = ping;
+                adapter.notifyServer(active.id);
+            }
+        }
+        if (!pinging && System.currentTimeMillis() - Pinger.lastPingAll >= Pinger.AUTO_PING_ALL_MS
+                && !store.servers().isEmpty()) {
+            pingAll();
+        }
+    }
 
     @Nullable
     @Override
@@ -349,6 +373,7 @@ public class VpnFragment extends Fragment implements RoutingVpnService.Listener,
             return;
         }
         pinging = true;
+        Pinger.lastPingAll = System.currentTimeMillis();
         toolbar.getMenu().findItem(R.id.action_ping).setEnabled(false);
         Pinger.ping(requireContext(), store, all, (id, ms, done) -> {
             if (id != null) adapter.notifyServer(id);

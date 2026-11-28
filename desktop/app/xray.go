@@ -13,6 +13,8 @@ import (
 	xnet "github.com/xtls/xray-core/common/net"
 	"github.com/xtls/xray-core/common/serial"
 	xcore "github.com/xtls/xray-core/core"
+	"github.com/xtls/xray-core/features/outbound"
+	"github.com/xtls/xray-core/features/routing"
 	xserial "github.com/xtls/xray-core/infra/conf/serial"
 	"github.com/xtls/xray-core/transport/internet"
 
@@ -36,6 +38,68 @@ func startXray(config string) (*xcore.Instance, error) {
 		return nil, fmt.Errorf("ядро не запустилось: %w", err)
 	}
 	return inst, nil
+}
+
+// liveReroute меняет выход tag и правила в работающем ядре, не перезапуская его: адаптер TUN и системные
+// маршруты остаются на месте. add — выход добавляется (прежний с тем же тегом заменяется), иначе убирается.
+// Правила маршрутизации заменяются целиком на правила из config. Порядок такой, чтобы правило никогда
+// не указывало на отсутствующий выход: при добавлении сначала выход, при удалении сначала правила.
+func liveReroute(inst *xcore.Instance, config, tag string, add bool) error {
+	if inst == nil {
+		return errors.New("ядро не запущено")
+	}
+	cfg, err := xserial.LoadJSONConfig(strings.NewReader(config))
+	if err != nil {
+		return fmt.Errorf("ошибка конфига: %w", err)
+	}
+	var rules *serial.TypedMessage
+	for _, a := range cfg.App {
+		if a.Type == "xray.app.router.Config" {
+			rules = a
+		}
+	}
+	if rules == nil {
+		return errors.New("в конфиге нет правил маршрутизации")
+	}
+	router, ok := inst.GetFeature(routing.RouterType()).(routing.Router)
+	if !ok {
+		return errors.New("в ядре нет маршрутизатора")
+	}
+	om, ok := inst.GetFeature(outbound.ManagerType()).(outbound.Manager)
+	if !ok {
+		return errors.New("в ядре нет выходов")
+	}
+	ctx := context.Background()
+	if !add {
+		if err := router.AddRule(rules, false); err != nil {
+			return fmt.Errorf("правила: %w", err)
+		}
+		if om.GetHandler(tag) != nil {
+			return om.RemoveHandler(ctx, tag)
+		}
+		return nil
+	}
+	var oc *xcore.OutboundHandlerConfig
+	for _, o := range cfg.Outbound {
+		if o.Tag == tag {
+			oc = o
+		}
+	}
+	if oc == nil {
+		return fmt.Errorf("в конфиге нет выхода %q", tag)
+	}
+	if om.GetHandler(tag) != nil {
+		if err := om.RemoveHandler(ctx, tag); err != nil {
+			return err
+		}
+	}
+	if err := xcore.AddOutboundHandler(inst, oc); err != nil {
+		return fmt.Errorf("выход %s: %w", tag, err)
+	}
+	if err := router.AddRule(rules, false); err != nil {
+		return fmt.Errorf("правила: %w", err)
+	}
+	return nil
 }
 
 // resetDialerControllers снимает привязку сокетов Xray к физическому интерфейсу, которую TUN

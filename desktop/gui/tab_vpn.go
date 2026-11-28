@@ -29,7 +29,12 @@ type vpnTab struct {
 	pingAll      *widget.Button
 	list         *fyne.Container
 	listSig      string
+	// lastPingAll — когда последний раз мерялся весь список (вручную или сам)
+	lastPingAll time.Time
 }
+
+// autoPingInterval — пока окно открыто, пинг всех серверов перемеряется сам не реже этого (issue #10).
+const autoPingInterval = 10 * time.Minute
 
 func newVPNTab(u *UI) *vpnTab {
 	t := &vpnTab{u: u}
@@ -49,7 +54,10 @@ func newVPNTab(u *UI) *vpnTab {
 	})
 	t.check.Hide()
 
-	t.pingAll = widget.NewButtonWithIcon("Пинг", icon("speed"), func() { u.act("/api/servers/ping", struct{}{}, "", nil) })
+	t.pingAll = widget.NewButtonWithIcon("Пинг", icon("speed"), func() {
+		t.lastPingAll = time.Now()
+		u.act("/api/servers/ping", struct{}{}, "", nil)
+	})
 	refresh := widget.NewButtonWithIcon("Подписки", theme.ViewRefreshIcon(), func() {
 		u.act("/api/subs/refresh", struct{}{}, "", func(r *api.Result) {
 			if r.Started > 0 {
@@ -133,6 +141,11 @@ func (t *vpnTab) updateRest(st *api.State, force bool) {
 	} else {
 		t.pingAll.Enable()
 	}
+	// Пинг списка обновляется сам: при открытии окна и затем раз в 10 минут, пока окно на экране
+	if t.u.visible && !st.Pinging && hasServers(st) && time.Since(t.lastPingAll) >= autoPingInterval {
+		t.lastPingAll = time.Now()
+		t.u.act("/api/servers/ping", struct{}{}, "", nil)
+	}
 
 	sig := signature(st.Groups)
 	if !force && sig == t.listSig {
@@ -141,6 +154,15 @@ func (t *vpnTab) updateRest(st *api.State, force bool) {
 	t.listSig = sig
 	t.list.Objects = t.buildList(st)
 	t.list.Refresh()
+}
+
+func hasServers(st *api.State) bool {
+	for _, g := range st.Groups {
+		if len(g.Servers) > 0 {
+			return true
+		}
+	}
+	return false
 }
 
 func (t *vpnTab) buildList(st *api.State) []fyne.CanvasObject {

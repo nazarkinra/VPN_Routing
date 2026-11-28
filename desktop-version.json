@@ -1,23 +1,23 @@
 {
-  "versionCode": 12,
-  "versionName": "2.3",
-  "notes": "Защищённые подписки vpnrouting://crypt1/ из бота выдачи (привязка к устройству); автопереход на новый ключ сервера после плановой смены ключей",
-  "date": "2026-11-23",
+  "versionCode": 13,
+  "versionName": "2.4",
+  "notes": "Включение VPN МГТУ больше не прерывает основной VPN (трафик не уходил мимо туннеля); пинг у кнопки и у выбранного сервера совпадают и обновляются сами",
+  "date": "2026-11-28",
   "files": {
     "linux-amd64": {
       "file": "VPN_routing-linux-amd64.tar.gz",
-      "size": 23504281,
-      "sha256": "fd74860a8054e862ab4cf12520802e34a01cec2ea0919a73a8f146c4030d3b8f"
+      "size": 23470760,
+      "sha256": "879fcf6f93d52fac1b237994155362cdcf4aeabc899397a1794b26051ec676b3"
     },
     "windows-amd64": {
       "file": "VPN_routing-windows.zip",
-      "size": 48342922,
-      "sha256": "323d5547a4213fadfe44bed7cc72f06ae41e20a03f173eb094dac2e630e3f0ea"
+      "size": 48342184,
+      "sha256": "fc4316886437ad06042e8726cb9a200cc8f18a404f4318a938984b5bce60061d"
     },
     "windows-setup": {
       "file": "VPN_routing-setup.exe",
-      "size": 49163264,
-      "sha256": "3bf45e8c932126a3f0a84a860e6df899ec626550146ba90b395187f7f508df8f"
+      "size": 49166336,
+      "sha256": "acd309708b8823378ea796a15ea6c287ec018065b421bb4abe428b8aa8926503"
     }
   }
 }

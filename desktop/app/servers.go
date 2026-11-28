@@ -19,6 +19,9 @@ type Servers struct {
 	// OnKeyRotated — ключ выбранного сервера сменился на сервере; true — VPN включён и переходит
 	// на новый ключ сам (backend.go), false — ключ просто запоминается
 	OnKeyRotated func(url string) bool
+	// MeasureActive — задержка сервера url через работающий VPN; ok=false — сервер не тот, что подключён
+	// (тогда он меряется отдельным экземпляром ядра)
+	MeasureActive func(url string) (ms int64, ok bool)
 
 	mu         sync.Mutex
 	pinging    map[string]bool
@@ -61,15 +64,29 @@ func (s *Servers) Ping(servers []*Server) {
 		s.pinging[srv.ID] = true
 		s.mu.Unlock()
 		go func(srv *Server) {
-			s.sem <- struct{}{}
-			ms := measureServer(srv)
-			<-s.sem
+			var ms int64
+			if v, ok := s.measureActive(srv); ok {
+				// Выбранный сервер при подключённом VPN меряется через работающий туннель — тем же
+				// замером, что показан у кнопки (отдельный экземпляр ядра давал другое число, issue #10)
+				ms = v
+			} else {
+				s.sem <- struct{}{}
+				ms = measureServer(srv)
+				<-s.sem
+			}
 			s.store.SetPing(srv.ID, ms)
 			s.mu.Lock()
 			delete(s.pinging, srv.ID)
 			s.mu.Unlock()
 		}(srv)
 	}
+}
+
+func (s *Servers) measureActive(srv *Server) (int64, bool) {
+	if s.MeasureActive == nil {
+		return 0, false
+	}
+	return s.MeasureActive(srv.URL)
 }
 
 // measureServer — задержка в мс или -1.

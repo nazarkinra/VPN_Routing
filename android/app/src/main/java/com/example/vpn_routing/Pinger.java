@@ -23,6 +23,11 @@ final class Pinger {
     private static final ExecutorService pool = Executors.newFixedThreadPool(6);
     private static final Handler main = new Handler(Looper.getMainLooper());
 
+    /** Пока экран открыт, пинг всех серверов перемеряется сам не реже этого (issue #10). */
+    static final long AUTO_PING_ALL_MS = 10 * 60_000L;
+    /** Когда последний раз мерялся весь список (вручную или сам), мс. */
+    static volatile long lastPingAll;
+
     private Pinger() {
     }
 
@@ -36,12 +41,27 @@ final class Pinger {
         AtomicInteger left = new AtomicInteger(servers.size());
         for (ServerStore.Server s : servers) {
             pool.execute(() -> {
-                long ms = measure(s);
+                long ms = measureFor(s);
                 store.setPing(s.id, ms);
                 boolean done = left.decrementAndGet() == 0;
                 main.post(() -> callback.onPing(s.id, ms, done));
             });
         }
+    }
+
+    /**
+     * Выбранный сервер при подключённом VPN меряется через работающий туннель — тем же замером, что
+     * показан у кнопки (отдельный экземпляр ядра давал другое число, issue #10). Остальные — отдельно.
+     */
+    private static long measureFor(ServerStore.Server s) {
+        if (RoutingVpnService.isConnectedTo(s.url)) {
+            try {
+                return RoutingVpnService.measureDelay();
+            } catch (Exception e) {
+                return -1;
+            }
+        }
+        return measure(s);
     }
 
     /** Задержка в мс или -1. */

@@ -66,7 +66,10 @@ type VPN struct {
 	mainOn       bool
 	appliedDNS   string
 	appliedBmstu bool
-	watching     chan struct{}
+	// С чем запущено ядро: ключ основного сервера и дополнительные туннели (для смены маршрута МГТУ на ходу)
+	appliedURL     string
+	appliedTunnels []core.TunnelRoute
+	watching       chan struct{}
 	lastUplink   *netenv.Uplink
 
 	// tunnels — состояние дополнительных туннелей в работающем ядре
@@ -277,14 +280,38 @@ func (v *VPN) MeasureDelay() (int64, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	ms, err := measureInstDelay(ctx, inst, core.DelayTestURL)
-	v.mu.Lock()
+	value := ms
 	if err != nil {
-		v.status.Delay = -1
-	} else {
-		v.status.Delay = ms
+		value = -1
 	}
+	v.mu.Lock()
+	v.status.Delay = value
 	v.mu.Unlock()
+	// Тот же замер — пинг выбранного сервера в списке: у кнопки и в списке одно число (issue #10)
+	if srv := v.store.FindByURL(v.store.ActiveURL()); srv != nil {
+		v.store.SetPing(srv.ID, value)
+	}
 	return ms, err
+}
+
+// DelayRefreshInterval — как часто перемеряется задержка через работающий VPN.
+const DelayRefreshInterval = time.Minute
+
+// DelayLoop перемеряет задержку, пока основной VPN подключён: число у кнопки и пинг выбранного сервера
+// обновляются сами (issue #10). Возвращается, когда закрывается stop.
+func (v *VPN) DelayLoop(stop <-chan struct{}) {
+	t := time.NewTicker(DelayRefreshInterval)
+	defer t.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+			if v.Status().State == StateConnected {
+				_, _ = v.MeasureDelay()
+			}
+		}
+	}
 }
 
 // ---------- Рабочий поток ----------
@@ -315,6 +342,17 @@ func (v *VPN) apply() {
 			v.setState(StateConnecting, "Подключение…")
 		}
 	}
+	// Основной VPN работает, переключается только VPN МГТУ: маршрут меняется в работающем ядре
+	if v.mainOn && corp != v.appliedBmstu && v.Status().State == StateConnected && !v.appliedLinkMissing() &&
+		v.appliedURL == v.store.ActiveURL() {
+		if err := v.switchBmstuLive(corp); err == nil {
+			v.notify()
+			v.bmstu.Sync()
+			return
+		} else {
+			logf("BMSTU live switch failed, restarting core: %v", err)
+		}
+	}
 	if err := v.startCore(v.store.ActiveURL()); err != nil {
 		v.fail(err)
 		return
@@ -333,6 +371,41 @@ func (v *VPN) apply() {
 		v.notify()
 	}
 	v.bmstu.Sync()
+}
+
+// switchBmstuLive включает или выключает маршрут bmstu.ru в туннель МГТУ, не перезапуская ядро.
+// Раньше ядро перезапускалось целиком, вместе с адаптером TUN: на это время системные маршруты пропадали,
+// и соединения программ уходили мимо VPN, с российского адреса (issue #11 — предупреждение о регионе).
+func (v *VPN) switchBmstuLive(corp bool) error {
+	v.mu.Lock()
+	inst := v.inst
+	v.mu.Unlock()
+	v.diagMu.Lock()
+	link, serverIP := v.diagLink, v.diagIP
+	v.diagMu.Unlock()
+	if inst == nil || link == nil {
+		return errors.New("основной VPN не запущен")
+	}
+	var route *core.BmstuRoute
+	if corp {
+		p, err := v.bmstu.EnsureProxy()
+		if err != nil {
+			return fmt.Errorf("прокси МГТУ: %v", err)
+		}
+		route = &core.BmstuRoute{Port: p.Port(), User: p.User(), Password: p.Password()}
+	}
+	config, err := core.BuildConfig(link, serverIP, v.appliedDNS, v.store.Exceptions(), v.store.Builtins(), route,
+		v.store.AppRules(), v.appliedTunnels, v.tunOptions())
+	if err != nil {
+		return err
+	}
+	if err := liveReroute(inst, config, "bmstu", corp); err != nil {
+		return err
+	}
+	v.appliedBmstu = corp
+	logf("BMSTU route switched live: %v", corp)
+	saveConfigDump(v.dataDir, config)
+	return nil
 }
 
 // appliedLinkMissing — в работающем ядре нет основного сервера (было включено только МГТУ).
@@ -477,6 +550,8 @@ func (v *VPN) startCore(url string) error {
 	v.mu.Unlock()
 	v.appliedDNS = up.DNS
 	v.appliedBmstu = route != nil
+	v.appliedURL = url
+	v.appliedTunnels = tunnels
 	v.lastUplink = up
 	v.diagMu.Lock()
 	v.diagLink, v.diagIP, v.diagMethod = link, serverIP, method

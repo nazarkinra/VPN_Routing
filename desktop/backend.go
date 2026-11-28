@@ -63,6 +63,17 @@ func startBackend(dir string, flags map[string]bool) *backend {
 		b.vpn.ApplyKey(url)
 		return true
 	}
+	b.servers.MeasureActive = func(url string) (int64, bool) {
+		if b.vpn.Status().State != app.StateConnected || url != store.ActiveURL() {
+			return 0, false
+		}
+		ms, err := b.vpn.MeasureDelay()
+		if err != nil {
+			return -1, true
+		}
+		return ms, true
+	}
+	go b.vpn.DelayLoop(b.quitCh)
 	b.updater = app.NewUpdater(store, dir)
 	// Свои исключения, уже покрытые встроенными правилами (ya.ru при .ru), убираются из списка
 	store.CompactExceptions()

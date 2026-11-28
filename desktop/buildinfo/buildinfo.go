@@ -3,6 +3,6 @@ package buildinfo
 
 const (
 	// VersionCode растёт с каждым выпуском; по нему решается, новее ли опубликованная версия.
-	VersionCode = 12
-	VersionName = "2.3"
+	VersionCode = 13
+	VersionName = "2.4"
 )

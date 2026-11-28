@@ -259,9 +259,25 @@ public class RoutingVpnService extends VpnService {
             lastDelay = controller.measureDelay(DELAY_TEST_URL);
         } catch (Exception e) {
             lastDelay = -1;
+            service.storeActivePing(-1);
             throw e;
         }
+        service.storeActivePing(lastDelay);
         return lastDelay;
+    }
+
+    /** Тот же замер — пинг выбранного сервера в списке: у кнопки и в списке одно число (issue #10). */
+    private void storeActivePing(long ms) {
+        ServerStore store = ServerStore.get(this);
+        ServerStore.Server active = store.findByUrl(settings.getVlessUrl());
+        if (active != null) store.setPing(active.id, ms);
+    }
+
+    /** Подключён ли основной VPN к серверу url (его задержку тогда меряет measureDelay). */
+    static boolean isConnectedTo(String url) {
+        RoutingVpnService service = instance;
+        return service != null && mainOn && state == State.CONNECTED && url != null
+                && url.equals(service.settings.getVlessUrl());
     }
 
     // ---------- Жизненный цикл ----------
@@ -279,7 +295,36 @@ public class RoutingVpnService extends VpnService {
         uidFinder = new UidFinder(connectivity);
         createChannel();
         mainHandler.postDelayed(keyRotationCheck, KeyRotation.CHECK_EVERY_MS);
+        mainHandler.postDelayed(delayRefresh, DELAY_REFRESH_MS);
     }
+
+    /** Как часто перемеряется задержка через работающий VPN. */
+    static final long DELAY_REFRESH_MS = 60_000L;
+
+    /**
+     * Пока основной VPN подключён, задержка перемеряется сама: число у кнопки и пинг выбранного сервера
+     * в списке обновляются без нажатий (issue #10).
+     */
+    private final Runnable delayRefresh = new Runnable() {
+        @Override
+        public void run() {
+            if (destroyed) return;
+            if (mainOn && state == State.CONNECTED) {
+                try {
+                    resolvers.execute(() -> {
+                        try {
+                            measureDelay();
+                        } catch (Exception ignored) {
+                            // lastDelay = -1 уже выставлен: у кнопки будет «сервер не отвечает»
+                        }
+                    });
+                } catch (java.util.concurrent.RejectedExecutionException ignored) {
+                    return; // служба останавливается
+                }
+            }
+            mainHandler.postDelayed(this, DELAY_REFRESH_MS);
+        }
+    };
 
     /**
      * Пока VPN включён, подписки обновляются и без открытия приложения: сервер планово меняет ключи,
@@ -406,6 +451,7 @@ public class RoutingVpnService extends VpnService {
     public void onDestroy() {
         destroyed = true;
         mainHandler.removeCallbacks(keyRotationCheck);
+        mainHandler.removeCallbacks(delayRefresh);
         run(() -> stopEverything(false));
         worker.shutdown();
         resolvers.shutdown();
