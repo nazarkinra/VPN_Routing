@@ -74,6 +74,8 @@ type VPN struct {
 	netWait      chan struct{}
 	netWaitSince time.Time
 	lastUplink   *netenv.Uplink
+	// killOn — фильтры kill switch сейчас стоят (syncKillSwitch)
+	killOn bool
 
 	// tunnels — состояние дополнительных туннелей в работающем ядре
 	tunnels tunnelStates
@@ -204,6 +206,16 @@ func (v *VPN) Restore(main bool) {
 	})
 }
 
+// SyncKillSwitch — изменилась настройка «Блокировать интернет без VPN».
+func (v *VPN) SyncKillSwitch() { v.post(v.syncKillSwitch) }
+
+// KillSwitchActive — интернет сейчас заблокирован до подключения VPN.
+func (v *VPN) KillSwitchActive() bool {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return v.killOn
+}
+
 // Stop — выключить всё.
 func (v *VPN) Stop() { v.post(func() { v.stopEverything(true) }) }
 
@@ -330,6 +342,8 @@ func (v *VPN) apply() {
 		v.stopEverything(true)
 		return
 	}
+	// Ядра ещё нет, а основной VPN включён: до подключения интернет блокируется (если включено в настройках)
+	v.syncKillSwitch()
 	if v.inst == nil && Preflight != nil {
 		if err := Preflight(); err != nil {
 			v.fail(err)
@@ -520,12 +534,17 @@ func (v *VPN) waitForNetwork(ne *networkError) bool {
 	if v.netWaitSince.IsZero() {
 		v.netWaitSince = time.Now()
 	}
-	if !ne.noUplink && time.Since(v.netWaitSince) > resolveWaitMax {
+	// С kill switch не сдаёмся: ошибка выключила бы VPN, а с ним и блокировку — трафик пошёл бы открыто
+	if !ne.noUplink && !v.killOn && time.Since(v.netWaitSince) > resolveWaitMax {
 		return false
 	}
 	logf("waiting for network: %v", ne)
 	if v.mainOn && v.Status().State != StateConnected {
-		v.setState(StateConnecting, "Ожидание сети… "+ne.Error())
+		msg := "Ожидание сети… " + ne.Error()
+		if v.killOn {
+			msg += " Интернет без VPN заблокирован."
+		}
+		v.setState(StateConnecting, msg)
 	} else {
 		v.notify()
 	}
@@ -729,6 +748,8 @@ func (v *VPN) startCore(url string) error {
 	v.mu.Lock()
 	v.inst = inst
 	v.mu.Unlock()
+	// Ядро с TUN работает — дальше утечки не даёт оно само, блокировка снимается
+	v.syncKillSwitch()
 	v.appliedDNS = up.DNS
 	v.appliedBmstu = route != nil
 	v.appliedURL = url
@@ -752,12 +773,37 @@ func (v *VPN) stopCore() {
 	inst := v.inst
 	v.inst = nil
 	v.mu.Unlock()
+	// Перезапуск ядра при включённом VPN: блокировка ставится до того, как пропадут TUN и его маршруты
+	v.syncKillSwitch()
 	if inst != nil {
 		if err := inst.Close(); err != nil {
 			logf("xray close: %v", err)
 		}
 	}
 	resetDialerControllers()
+}
+
+// syncKillSwitch ставит или снимает kill switch: он действует, только пока основной VPN включён, а ядра
+// нет (подключение при загрузке, ожидание сети, перезапуск ядра). VPN выключен кнопкой или с ошибкой —
+// интернет работает как обычно; ядро работает — трафик и так идёт только через TUN. Только в рабочем потоке.
+func (v *VPN) syncKillSwitch() {
+	want := v.mainOn && v.inst == nil && killSwitchSupported() && v.store.Prefs().KillSwitch
+	if want == v.killOn {
+		return
+	}
+	if want {
+		if err := enableKillSwitch(); err != nil {
+			logf("kill switch: %v", err)
+			return
+		}
+		logf("kill switch on: internet blocked until VPN connects")
+	} else {
+		disableKillSwitch()
+		logf("kill switch off")
+	}
+	v.mu.Lock()
+	v.killOn = want
+	v.mu.Unlock()
 }
 
 // stopEverything останавливает ядро и туннель МГТУ. resetFlags — выключить обе части (иначе флаг МГТУ

@@ -1,23 +1,23 @@
 {
-  "versionCode": 14,
-  "versionName": "2.5",
-  "notes": "Подключение при запуске ждёт сети; смена Wi-Fi, сервера или ключа больше не выпускает трафик мимо VPN; обновления проверяются раз в 3 часа, с уведомлением из трея",
+  "versionCode": 15,
+  "versionName": "2.6",
+  "notes": "Kill switch: в настройках — «Блокировать интернет без VPN». Пока VPN включён, но ещё подключается, ждёт сеть или перезапускается, интернет у других программ заблокирован",
   "date": "2026-11-29",
   "files": {
     "linux-amd64": {
       "file": "VPN_routing-linux-amd64.tar.gz",
-      "size": 23454994,
-      "sha256": "eb4ed885bfe45ec981eafca3816e3d6b1be64a3279e7d7f864e454ab87ec0157"
+      "size": 23453799,
+      "sha256": "3d331de647dc8fcbbd2e2768553605a3454415143b3e560526bca501354c45a1"
     },
     "windows-amd64": {
       "file": "VPN_routing-windows.zip",
-      "size": 48365234,
-      "sha256": "2d9845bc9986c120b98215506e2ce1425040d607b463a2e2c55032861fde222b"
+      "size": 48388295,
+      "sha256": "c50c2c3c0bf2c8f71bbf30d952223ab29a2b1307923bdf0f7c556eb5800bf2f0"
     },
     "windows-setup": {
       "file": "VPN_routing-setup.exe",
-      "size": 49171456,
-      "sha256": "0a5bd3e8d4eb743d6bae1ded8807dd232f5330dcb23f6c8a8091fbcf9e31e282"
+      "size": 49186304,
+      "sha256": "ef7ebd55f87702d9a6a04ed84518e217f7ee7eae06bb515d0284702abd4fb7ac"
     }
   }
 }

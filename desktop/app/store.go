@@ -106,6 +106,9 @@ type Prefs struct {
 	ConnectOnStart bool `json:"connectOnStart"`
 	// IPv6 — заворачивать IPv6 в туннель.
 	IPv6 bool `json:"ipv6"`
+	// KillSwitch — Windows: пока основной VPN включён, но ядро не работает (подключается, ждёт сеть,
+	// перезапускается), интернет остальных программ заблокирован (issue #14).
+	KillSwitch bool `json:"killSwitch,omitempty"`
 }
 
 type storeData struct {

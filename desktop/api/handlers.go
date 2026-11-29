@@ -302,6 +302,9 @@ func (s *Server) setPrefs(r *http.Request) (any, error) {
 	if (old.BlockDNSLeak != p.BlockDNSLeak || old.IPv6 != p.IPv6) && s.VPN.Running() {
 		s.VPN.Reload()
 	}
+	if old.KillSwitch != p.KillSwitch {
+		s.VPN.SyncKillSwitch()
+	}
 	return nil, nil
 }
 

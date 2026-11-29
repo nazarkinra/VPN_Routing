@@ -27,6 +27,8 @@ type settingsTab struct {
 	connect     *widget.Check
 	dnsLeak     *widget.Check
 	dnsLeakRow  fyne.CanvasObject
+	killSwitch  *widget.Check
+	killRow     fyne.CanvasObject
 	ipv6        *widget.Check
 	commands    *widget.Label
 	updTitle    *widget.Label
@@ -69,11 +71,16 @@ func newSettingsTab(u *UI) *settingsTab {
 	t.ipv6 = widget.NewCheck("IPv6 через туннель", setPref(func(p *app.Prefs, on bool) { p.IPv6 = on }))
 	t.dnsLeakRow = container.NewVBox(t.dnsLeak, wrapped("Windows спрашивает DNS всех сетей сразу; фильтр оставляет только туннель "+
 		"(российские домены всё равно резолвятся через DNS вашей сети)."))
+	t.killSwitch = widget.NewCheck("Блокировать интернет без VPN", setPref(func(p *app.Prefs, on bool) { p.KillSwitch = on }))
+	t.killRow = container.NewVBox(widget.NewSeparator(), t.killSwitch, wrapped("Пока VPN включён, но ещё подключается "+
+		"(при загрузке Windows), ждёт сеть или перезапускается, интернет у остальных программ заблокирован — ничего не "+
+		"уйдёт с вашего настоящего адреса. Локальная сеть на это время тоже недоступна. Если VPN выключен кнопкой, "+
+		"интернет работает как обычно."))
 
 	t.commands = widget.NewLabelWithStyle("", fyne.TextAlignLeading, fyne.TextStyle{Monospace: true})
 
 	t.updTitle = title("Версия")
-	t.updDetail = wrapped("Проверка раз в 12 часов, файл версии — в репозитории на GitHub")
+	t.updDetail = wrapped("Проверка раз в 3 часа, файл версии — в репозитории на GitHub")
 	t.updCheck = widget.NewButtonWithIcon("Проверить обновления", theme.ViewRefreshIcon(), func() {
 		u.act("/api/update/check", struct{}{}, "", func(r *api.Result) {
 			if r.Newer {
@@ -117,7 +124,8 @@ func newSettingsTab(u *UI) *settingsTab {
 		sectionHead("ЗАПУСК", ""),
 		card(t.autostart, t.autoHint, widget.NewSeparator(), t.connect, wrapped("Аналог «Постоянной VPN» на Android")),
 		sectionHead("СЕТЬ", ""),
-		card(t.dnsLeakRow, t.ipv6, wrapped("Иначе IPv6-трафик идёт мимо VPN. Если в системе IPv6 выключен, настройка не действует.")),
+		card(t.dnsLeakRow, t.ipv6, wrapped("Иначе IPv6-трафик идёт мимо VPN. Если в системе IPv6 выключен, настройка не действует."),
+			t.killRow),
 		renderCard(u),
 		sectionHead("ОБНОВЛЕНИЯ", ""),
 		card(container.NewBorder(nil, nil, iconBox("vpn", themePal().accent, true), container.NewHBox(t.updInstall, t.updCheck),
@@ -162,6 +170,7 @@ func (t *settingsTab) update(st *api.State, force bool) {
 	t.connect.SetChecked(st.Prefs.ConnectOnStart)
 	t.dnsLeak.SetChecked(st.Prefs.BlockDNSLeak)
 	t.ipv6.SetChecked(st.Prefs.IPv6)
+	t.killSwitch.SetChecked(st.Prefs.KillSwitch)
 	t.binding = false
 	if st.Autostart.Supported {
 		t.autostart.Enable()
@@ -176,11 +185,13 @@ func (t *settingsTab) update(st *api.State, force bool) {
 			t.autoHint.SetText("Без запроса прав: задача планировщика с наивысшими правами. Окно не открывается — значок в трее.")
 		}
 		t.dnsLeakRow.Show()
+		t.killRow.Show()
 	} else {
 		t.autostart.Text = "Запускать при загрузке (служба systemd)"
 		t.autoHint.SetText("Служба vpnrouting.service, как bmstu-vpn на Raspberry Pi: VPN работает и без открытого окна. " +
 			"Значок в трее появляется при входе в систему.")
 		t.dnsLeakRow.Hide()
+		t.killRow.Hide()
 	}
 	t.autostart.Refresh()
 	cli := "vpnrouting"
@@ -225,7 +236,7 @@ func (t *settingsTab) update(st *api.State, force bool) {
 		t.updInstall.Show()
 	default:
 		t.updTitle.SetText("Версия " + up.Current)
-		t.updDetail.SetText("Проверка раз в 12 часов, файл версии — в репозитории на GitHub")
+		t.updDetail.SetText("Проверка раз в 3 часа, файл версии — в репозитории на GitHub")
 	}
 	if up.Error != "" {
 		t.updDetail.SetText("Обновление не скачалось: " + up.Error)
