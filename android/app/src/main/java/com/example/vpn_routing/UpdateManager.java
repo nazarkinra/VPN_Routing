@@ -70,7 +70,8 @@ final class UpdateManager {
     private static final String KEY_LAST_CHECK = "last_check";
     private static final String KEY_SKIPPED = "skipped_version";
     /** Автоматическая проверка — не чаще раза в 12 часов. */
-    private static final long AUTO_INTERVAL_MS = 12 * 3600_000L;
+    /** Автопроверка — не чаще раза в 3 часа (файл версии — пара сотен байт, issue #13). */
+    private static final long AUTO_INTERVAL_MS = 3 * 3600_000L;
     private static final int MAX_MANIFEST = 64 * 1024;
 
     private UpdateManager() {

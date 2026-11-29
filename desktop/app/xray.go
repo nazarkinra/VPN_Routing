@@ -102,6 +102,42 @@ func liveReroute(inst *xcore.Instance, config, tag string, add bool) error {
 	return nil
 }
 
+// liveReplaceOutbound заменяет выход tag в работающем ядре выходом с тем же тегом из config; правила
+// и адаптер TUN не трогаются. Выход по умолчанию (proxy, первый) остаётся им: менеджер выходов назначает
+// выходом по умолчанию первый добавленный, когда прежний убран. Между удалением и добавлением соединения
+// не уходят мимо VPN — им просто некуда идти, и они обрываются.
+func liveReplaceOutbound(inst *xcore.Instance, config, tag string) error {
+	if inst == nil {
+		return errors.New("ядро не запущено")
+	}
+	cfg, err := xserial.LoadJSONConfig(strings.NewReader(config))
+	if err != nil {
+		return fmt.Errorf("ошибка конфига: %w", err)
+	}
+	var oc *xcore.OutboundHandlerConfig
+	for _, o := range cfg.Outbound {
+		if o.Tag == tag {
+			oc = o
+		}
+	}
+	if oc == nil {
+		return fmt.Errorf("в конфиге нет выхода %q", tag)
+	}
+	om, ok := inst.GetFeature(outbound.ManagerType()).(outbound.Manager)
+	if !ok {
+		return errors.New("в ядре нет выходов")
+	}
+	if om.GetHandler(tag) != nil {
+		if err := om.RemoveHandler(context.Background(), tag); err != nil {
+			return err
+		}
+	}
+	if err := xcore.AddOutboundHandler(inst, oc); err != nil {
+		return fmt.Errorf("выход %s: %w", tag, err)
+	}
+	return nil
+}
+
 // resetDialerControllers снимает привязку сокетов Xray к физическому интерфейсу, которую TUN
 // регистрирует глобально при каждом запуске: после остановки VPN она не нужна и копилась бы.
 func resetDialerControllers() {

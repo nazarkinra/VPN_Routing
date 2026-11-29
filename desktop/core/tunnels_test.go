@@ -124,7 +124,8 @@ func TestManyTunnels(t *testing.T) {
 			Domains: []string{fmt.Sprintf("site%d.com", i)}})
 	}
 	c, _ := buildRules(t, AppRules{}, tunnels)
-	if n := len(c["outbounds"].([]any)); n != 30+1+3 {
+	// 30 туннелей + proxy + direct, block, dns-out + net-dns (DNS сети)
+	if n := len(c["outbounds"].([]any)); n != 30+1+3+1 {
 		t.Fatalf("outbounds: %d", n)
 	}
 }

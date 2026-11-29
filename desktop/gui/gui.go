@@ -86,6 +86,8 @@ type UI struct {
 	trayMenu               *fyne.Menu
 	trayState              string
 	offered                int
+	// notifiedUpdate — о какой версии уже сообщено уведомлением, пока окно было в трее
+	notifiedUpdate int
 
 	// visible — окно на экране (не спрятано в трей); renderChecking — идёт проверка отрисовки (render.go)
 	visible, renderChecking bool
@@ -371,6 +373,16 @@ func signature(v any) string {
 func (u *UI) maybeOfferUpdate(st *api.State) {
 	up := st.Update
 	if !up.Offer || up.Downloading || up.Info == nil || u.offered == up.Info.VersionCode {
+		return
+	}
+	// Окно спрятано в трей: диалог в нём никто не увидит — сообщить уведомлением системы, а диалог
+	// показать, когда окно откроют (issue #13)
+	if !u.visible {
+		if u.notifiedUpdate != up.Info.VersionCode {
+			u.notifiedUpdate = up.Info.VersionCode
+			u.app.SendNotification(fyne.NewNotification("Доступна версия VPN routing "+up.Info.VersionName,
+				"Откройте VPN routing (значок в трее), чтобы обновиться."))
+		}
 		return
 	}
 	u.offered = up.Info.VersionCode

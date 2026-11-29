@@ -2,6 +2,7 @@ package core
 
 import (
 	"encoding/json"
+	"net"
 	"strings"
 )
 
@@ -22,7 +23,19 @@ const (
 	BmstuDomain = "bmstu.ru"
 	// DelayTestURL — адрес проверки задержки (как в клиентах Xray).
 	DelayTestURL = "https://www.gstatic.com/generate_204"
+	// NetDNSAddress — адрес, под которым в конфиге (при основном VPN) значится DNS текущей сети: настоящий
+	// адрес подставляет выход NetDNSTag (redirect). При смене сети меняется только этот выход, а ядро вместе
+	// с TUN не перезапускается — иначе на время перезапуска трафик уходил мимо VPN (issue #14).
+	// 192.0.2.0/24 — адреса для документации (RFC 5737), в сетях их не бывает.
+	NetDNSAddress = "192.0.2.53"
+	NetDNSTag     = "net-dns"
 )
+
+// NetDNSOutbound — выход к DNS текущей сети localDNS (UDP/TCP 53) напрямую.
+func NetDNSOutbound(localDNS string) obj {
+	return obj{"tag": NetDNSTag, "protocol": "freedom",
+		"settings": obj{"redirect": net.JoinHostPort(localDNS, "53")}}
+}
 
 // Builtins — встроенные домены напрямую без отключённых пользователем на вкладке «Напрямую».
 type Builtins struct {
@@ -150,17 +163,24 @@ func BuildConfig(link *ProxyLink, serverIP, localDNS string, exceptions []string
 	if bmstu != nil {
 		outbounds = append(outbounds, bmstuOutbound(bmstu))
 	}
+	// DNS сети при основном VPN — под постоянным адресом NetDNSAddress через выход net-dns: при смене сети
+	// меняется только выход. Без основного VPN (только МГТУ) — как раньше, адресом сети напрямую.
+	netDNS, netDNSOut := localDNS, "direct"
+	if localDNS != "" && !corpOnly {
+		netDNS, netDNSOut = NetDNSAddress, NetDNSTag
+		outbounds = append(outbounds, NetDNSOutbound(localDNS))
+	}
 
-	dns := dnsConfig(localDNS, builtins.Direct, userDomains)
+	dns := dnsConfig(netDNS, builtins.Direct, userDomains)
 	if corpOnly {
-		dns = directDNSConfig(localDNS)
+		dns = directDNSConfig(netDNS)
 	}
 	root := obj{
 		"log":       logCfg,
 		"dns":       dns,
 		"inbounds":  arr{tunInbound(tun)},
 		"outbounds": outbounds,
-		"routing":   routing(localDNS, builtins, userDomains, userCIDRs, bmstu != nil, corpOnly, apps, tunnels),
+		"routing":   routing(netDNS, netDNSOut, builtins, userDomains, userCIDRs, bmstu != nil, corpOnly, apps, tunnels),
 	}
 	b, err := json.MarshalIndent(root, "", "  ")
 	return string(b), err
@@ -286,12 +306,12 @@ func toArr(items []string) arr {
 	return a
 }
 
-func routing(localDNS string, builtins Builtins, userDomains, userCIDRs []string, bmstu, corpOnly bool, apps AppRules, tunnels []TunnelRoute) obj {
+func routing(netDNS, netDNSOut string, builtins Builtins, userDomains, userCIDRs []string, bmstu, corpOnly bool, apps AppRules, tunnels []TunnelRoute) obj {
 	var rules arr
-	// Запросы DNS-модуля к DNS сети идут напрямую, к 8.8.8.8 — через VPN (правило по умолчанию)
-	// (у запасных серверов «+local»: они и так идут мимо правил)
-	if localDNS != "" {
-		rules = append(rules, rule("inboundTag", arr{"dns-internal"}, "ip", arr{localDNS}, "outboundTag", "direct"))
+	// Запросы DNS-модуля к DNS сети идут напрямую (через выход net-dns), к 8.8.8.8 — через VPN (правило
+	// по умолчанию) (у запасных серверов «+local»: они и так идут мимо правил)
+	if netDNS != "" {
+		rules = append(rules, rule("inboundTag", arr{"dns-internal"}, "ip", arr{netDNS}, "outboundTag", netDNSOut))
 	}
 	// hijack-dns: любой DNS-запрос из туннеля обрабатывает DNS-модуль Xray. DNS запрашивает системный
 	// резолвер, а не сама программа, поэтому он одинаков для всех приложений

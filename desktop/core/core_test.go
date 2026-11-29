@@ -463,7 +463,7 @@ func TestNoPlainUDPDNSToExternalResolvers(t *testing.T) {
 		for _, s := range get(m, "dns", "servers").([]any) {
 			srv := s.(map[string]any)
 			addr := srv["address"].(string)
-			if !strings.Contains(addr, "://") && addr != "195.19.33.202" {
+			if !strings.Contains(addr, "://") && addr != NetDNSAddress {
 				t.Errorf("обычный DNS только от сети: %s", addr)
 			}
 			if ms, _ := srv["timeoutMs"].(float64); ms == 0 || ms > 3000 {
@@ -477,7 +477,7 @@ func TestNoPlainUDPDNSToExternalResolvers(t *testing.T) {
 func TestNetworkDNSFirstThenTCPAndDoH(t *testing.T) {
 	_, m := corpConfig(t, "195.19.33.202", nil)
 	servers := get(m, "dns", "servers").([]any)
-	want := []string{"195.19.33.202", "tcp+local://77.88.8.8", "https+local://1.1.1.1/dns-query",
+	want := []string{NetDNSAddress, "tcp+local://77.88.8.8", "https+local://1.1.1.1/dns-query",
 		"tcp://8.8.8.8", "https://1.1.1.1/dns-query"}
 	if len(servers) != len(want) {
 		t.Fatalf("серверов %d", len(servers))
@@ -489,6 +489,44 @@ func TestNetworkDNSFirstThenTCPAndDoH(t *testing.T) {
 	}
 	if _, ok := servers[3].(map[string]any)["domains"]; ok {
 		t.Error("DNS через VPN — для всех доменов")
+	}
+}
+
+// DNS сети при основном VPN — под постоянным адресом через выход net-dns с настоящим адресом сети: при смене
+// сети меняется только этот выход, ядро с TUN не перезапускается (issue #14).
+func TestNetworkDNSViaRedirectOutbound(t *testing.T) {
+	_, m := corpConfig(t, "195.19.33.202", nil)
+	var out map[string]any
+	for _, o := range get(m, "outbounds").([]any) {
+		if o.(map[string]any)["tag"] == NetDNSTag {
+			out = o.(map[string]any)
+		}
+	}
+	if out == nil {
+		t.Fatal("нет выхода net-dns")
+	}
+	if out["protocol"] != "freedom" || get(out, "settings", "redirect") != "195.19.33.202:53" {
+		t.Fatalf("выход net-dns: %v", out)
+	}
+	if outbound(m, 0)["tag"] != "proxy" {
+		t.Fatal("маршрут по умолчанию должен остаться proxy")
+	}
+	found := false
+	for _, r := range get(m, "routing", "rules").([]any) {
+		rr := r.(map[string]any)
+		if ips, ok := rr["ip"].([]any); ok && len(ips) == 1 && ips[0] == NetDNSAddress {
+			found = rr["outboundTag"] == NetDNSTag && rr["inboundTag"].([]any)[0] == "dns-internal"
+		}
+	}
+	if !found {
+		t.Fatal("нет правила: запросы DNS-модуля к DNS сети — в выход net-dns")
+	}
+	// Без DNS сети — ни выхода, ни правила
+	_, m = corpConfig(t, "", nil)
+	for _, o := range get(m, "outbounds").([]any) {
+		if o.(map[string]any)["tag"] == NetDNSTag {
+			t.Fatal("выход net-dns без DNS сети")
+		}
 	}
 }
 

@@ -77,13 +77,14 @@ public class MainActivity extends AppCompatActivity {
         show(tagFor(tab));
         if (savedInstanceState == null) {
             handleCommand(getIntent());
-            if (UpdateManager.isAutoCheckDue(this)) checkForUpdates(false);
         }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        // Не только при запуске, но и при каждом возврате в приложение (оно подолгу висит в фоне, issue #13)
+        if (UpdateManager.isAutoCheckDue(this)) checkForUpdates(false);
         // Вернулись из настроек «Установка неизвестных приложений» — продолжить установку
         if (pendingApk != null && UpdateManager.canInstall(this)) {
             File apk = pendingApk;

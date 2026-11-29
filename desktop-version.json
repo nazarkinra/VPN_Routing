@@ -1,23 +1,23 @@
 {
-  "versionCode": 13,
-  "versionName": "2.4",
-  "notes": "Включение VPN МГТУ больше не прерывает основной VPN (трафик не уходил мимо туннеля); пинг у кнопки и у выбранного сервера совпадают и обновляются сами",
-  "date": "2026-11-28",
+  "versionCode": 14,
+  "versionName": "2.5",
+  "notes": "Подключение при запуске ждёт сети; смена Wi-Fi, сервера или ключа больше не выпускает трафик мимо VPN; обновления проверяются раз в 3 часа, с уведомлением из трея",
+  "date": "2026-11-29",
   "files": {
     "linux-amd64": {
       "file": "VPN_routing-linux-amd64.tar.gz",
-      "size": 23470760,
-      "sha256": "879fcf6f93d52fac1b237994155362cdcf4aeabc899397a1794b26051ec676b3"
+      "size": 23454994,
+      "sha256": "eb4ed885bfe45ec981eafca3816e3d6b1be64a3279e7d7f864e454ab87ec0157"
     },
     "windows-amd64": {
       "file": "VPN_routing-windows.zip",
-      "size": 48342184,
-      "sha256": "fc4316886437ad06042e8726cb9a200cc8f18a404f4318a938984b5bce60061d"
+      "size": 48365234,
+      "sha256": "2d9845bc9986c120b98215506e2ce1425040d607b463a2e2c55032861fde222b"
     },
     "windows-setup": {
       "file": "VPN_routing-setup.exe",
-      "size": 49166336,
-      "sha256": "acd309708b8823378ea796a15ea6c287ec018065b421bb4abe428b8aa8926503"
+      "size": 49171456,
+      "sha256": "0a5bd3e8d4eb743d6bae1ded8807dd232f5330dcb23f6c8a8091fbcf9e31e282"
     }
   }
 }

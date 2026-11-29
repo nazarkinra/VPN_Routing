@@ -43,9 +43,11 @@ const (
 
 	defaultUpdateBase = "https://raw.githubusercontent.com/nazarkinra/VPN_Routing/main/"
 	// Архивы лежат в Git LFS: ссылка github.com/…/raw/… перенаправляет на сам файл, а не на указатель LFS
-	defaultFilesBase  = "https://github.com/nazarkinra/VPN_Routing/raw/main/"
-	updateManifest    = "desktop-version.json"
-	autoCheckInterval = 12 * time.Hour
+	defaultFilesBase = "https://github.com/nazarkinra/VPN_Routing/raw/main/"
+	updateManifest   = "desktop-version.json"
+	// Автопроверка: раз в 3 часа (файл версии — пара сотен байт); не удалась (нет сети) — повтор через 5 минут
+	autoCheckInterval = 3 * time.Hour
+	autoCheckRetry    = 5 * time.Minute
 	maxManifest       = 64 * 1024
 	maxArchive        = 200 << 20
 )
@@ -168,14 +170,22 @@ func (u *Updater) Status() UpdateStatus {
 	return u.st
 }
 
-// AutoCheckLoop проверяет обновления при запуске и затем раз в 12 часов.
+// AutoCheckLoop проверяет обновления при запуске и затем раз в 3 часа. Если проверка не удалась (при
+// запуске ноутбук часто ещё не подключён к Wi-Fi), она повторяется через 5 минут, а не через полдня (issue #13).
 func (u *Updater) AutoCheckLoop() {
 	for {
-		if time.Since(time.UnixMilli(u.store.UpdateLastCheck())) > autoCheckInterval {
+		if autoCheckDue(time.UnixMilli(u.store.UpdateLastCheck()), time.Now()) {
 			_, _ = u.Check(false)
 		}
-		time.Sleep(time.Hour)
+		time.Sleep(autoCheckRetry)
 	}
+}
+
+// autoCheckDue — пора ли автопроверке: прошлая удачная проверка была давно (или её не было, или часы
+// переведены назад).
+func autoCheckDue(last, now time.Time) bool {
+	d := now.Sub(last)
+	return d >= autoCheckInterval || d < 0
 }
 
 // Check читает файл версии. manual — по кнопке: обновление предлагается, даже если было отложено.

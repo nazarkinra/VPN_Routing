@@ -70,6 +70,9 @@ type VPN struct {
 	appliedURL     string
 	appliedTunnels []core.TunnelRoute
 	watching       chan struct{}
+	// Ожидание сети при подключении (waitForNetwork): канал остановки и с какого момента ждём
+	netWait      chan struct{}
+	netWaitSince time.Time
 	lastUplink   *netenv.Uplink
 
 	// tunnels — состояние дополнительных туннелей в работающем ядре
@@ -354,9 +357,16 @@ func (v *VPN) apply() {
 		}
 	}
 	if err := v.startCore(v.store.ActiveURL()); err != nil {
+		// Сети ещё нет (ноутбук включился раньше, чем подключился к Wi-Fi): подключение ждёт её, а не
+		// бросается с ошибкой (issue #14). Работающее ядро при этом не останавливается
+		var ne *networkError
+		if errors.As(err, &ne) && v.waitForNetwork(ne) {
+			return
+		}
 		v.fail(err)
 		return
 	}
+	v.stopNetWait()
 	v.watchNetwork()
 	if v.mainOn {
 		if st := v.Status(); st.State != StateConnected {
@@ -386,16 +396,11 @@ func (v *VPN) switchBmstuLive(corp bool) error {
 	if inst == nil || link == nil {
 		return errors.New("основной VPN не запущен")
 	}
-	var route *core.BmstuRoute
-	if corp {
-		p, err := v.bmstu.EnsureProxy()
-		if err != nil {
-			return fmt.Errorf("прокси МГТУ: %v", err)
-		}
-		route = &core.BmstuRoute{Port: p.Port(), User: p.User(), Password: p.Password()}
+	route, err := v.bmstuRoute(corp)
+	if err != nil {
+		return err
 	}
-	config, err := core.BuildConfig(link, serverIP, v.appliedDNS, v.store.Exceptions(), v.store.Builtins(), route,
-		v.store.AppRules(), v.appliedTunnels, v.tunOptions())
+	config, err := v.liveConfig(link, serverIP, v.appliedDNS, route)
 	if err != nil {
 		return err
 	}
@@ -406,6 +411,164 @@ func (v *VPN) switchBmstuLive(corp bool) error {
 	logf("BMSTU route switched live: %v", corp)
 	saveConfigDump(v.dataDir, config)
 	return nil
+}
+
+// bmstuRoute — маршрут в туннель МГТУ для конфига, nil — VPN МГТУ выключен.
+func (v *VPN) bmstuRoute(on bool) (*core.BmstuRoute, error) {
+	if !on {
+		return nil, nil
+	}
+	p, err := v.bmstu.EnsureProxy()
+	if err != nil {
+		return nil, fmt.Errorf("прокси МГТУ: %v", err)
+	}
+	return &core.BmstuRoute{Port: p.Port(), User: p.User(), Password: p.Password()}, nil
+}
+
+// liveConfig — конфиг работающего ядра с другими сервером, DNS сети или маршрутом МГТУ (для замены его
+// частей на ходу: остальное — как при запуске).
+func (v *VPN) liveConfig(link *core.ProxyLink, serverIP, dns string, route *core.BmstuRoute) (string, error) {
+	return core.BuildConfig(link, serverIP, dns, v.store.Exceptions(), v.store.Builtins(), route,
+		v.store.AppRules(), v.appliedTunnels, v.tunOptions())
+}
+
+// switchNetDNSLive — сменился DNS сети (другой Wi-Fi, мобильный интернет): в работающем ядре меняется
+// только выход к DNS сети. Раньше ядро перезапускалось вместе с TUN, и на эти секунды трафик программ
+// уходил мимо VPN, с настоящего адреса (issue #14).
+func (v *VPN) switchNetDNSLive(dns string) error {
+	v.mu.Lock()
+	inst := v.inst
+	v.mu.Unlock()
+	v.diagMu.Lock()
+	link, serverIP := v.diagLink, v.diagIP
+	v.diagMu.Unlock()
+	// Без основного VPN DNS сети в конфиге записан адресом, а без прежнего DNS выхода к нему нет
+	if inst == nil || link == nil || !v.mainOn || v.appliedDNS == "" || dns == "" {
+		return errors.New("нужен перезапуск ядра")
+	}
+	route, err := v.bmstuRoute(v.appliedBmstu)
+	if err != nil {
+		return err
+	}
+	config, err := v.liveConfig(link, serverIP, dns, route)
+	if err != nil {
+		return err
+	}
+	if err := liveReplaceOutbound(inst, config, core.NetDNSTag); err != nil {
+		return err
+	}
+	v.appliedDNS = dns
+	logf("network DNS switched live: %s", dns)
+	saveConfigDump(v.dataDir, config)
+	return nil
+}
+
+// switchServerLive — другой сервер или новый ключ при подключённом VPN: в работающем ядре заменяется
+// только выход proxy, TUN и маршруты остаются (раньше ядро перезапускалось целиком, а ключи на сервере
+// меняются раз в сутки — каждый раз трафик на секунды уходил мимо VPN, issue #14).
+func (v *VPN) switchServerLive(url string) error {
+	v.mu.Lock()
+	inst := v.inst
+	v.mu.Unlock()
+	if inst == nil || !v.mainOn || v.appliedLinkMissing() {
+		return errors.New("основной VPN не запущен")
+	}
+	link, err := core.ParseLink(url)
+	if err != nil {
+		return err
+	}
+	serverIP, method, err := netenv.ResolveServer(context.Background(), link.Server)
+	if err != nil {
+		return err
+	}
+	route, err := v.bmstuRoute(v.appliedBmstu)
+	if err != nil {
+		return err
+	}
+	config, err := v.liveConfig(link, serverIP, v.appliedDNS, route)
+	if err != nil {
+		return err
+	}
+	if err := liveReplaceOutbound(inst, config, "proxy"); err != nil {
+		return err
+	}
+	v.appliedURL = url
+	v.diagMu.Lock()
+	v.diagLink, v.diagIP, v.diagMethod = link, serverIP, method
+	v.diagMu.Unlock()
+	logf("server switched live: %s via %s (%s)", link.Describe(), serverIP, method)
+	saveConfigDump(v.dataDir, config)
+	return nil
+}
+
+// networkError — подключиться не дала сеть: её ещё нет (noUplink) или имя сервера не разрешается.
+type networkError struct {
+	err      error
+	noUplink bool
+}
+
+func (e *networkError) Error() string { return e.err.Error() }
+func (e *networkError) Unwrap() error { return e.err }
+
+// resolveWaitMax — сколько ждать, пока разрешится имя сервера при уже подключённой сети (сразу после
+// подключения к Wi-Fi DNS может ещё не отвечать). Без сети ожидание не ограничено.
+const resolveWaitMax = 2 * time.Minute
+
+// waitForNetwork — подключение ждёт сеть и повторяется, как только она появится (issue #14). false — ждать
+// больше незачем (сеть есть, а имя сервера так и не разрешилось): тогда это ошибка.
+func (v *VPN) waitForNetwork(ne *networkError) bool {
+	if v.netWaitSince.IsZero() {
+		v.netWaitSince = time.Now()
+	}
+	if !ne.noUplink && time.Since(v.netWaitSince) > resolveWaitMax {
+		return false
+	}
+	logf("waiting for network: %v", ne)
+	if v.mainOn && v.Status().State != StateConnected {
+		v.setState(StateConnecting, "Ожидание сети… "+ne.Error())
+	} else {
+		v.notify()
+	}
+	if v.netWait != nil {
+		return true
+	}
+	stop := make(chan struct{})
+	v.netWait = stop
+	go func() {
+		t := time.NewTicker(3 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+			}
+			if _, err := netenv.Refresh(); err != nil {
+				continue
+			}
+			v.post(func() {
+				if v.netWait != stop {
+					return // ожидание отменено (VPN выключили)
+				}
+				v.netWait = nil
+				close(stop)
+				if v.mainOn || v.store.BmstuEnabled() {
+					v.apply()
+				}
+			})
+			return
+		}
+	}()
+	return true
+}
+
+// stopNetWait — ожидание сети больше не нужно (подключились или VPN выключили).
+func (v *VPN) stopNetWait() {
+	if v.netWait != nil {
+		close(v.netWait)
+		v.netWait = nil
+	}
+	v.netWaitSince = time.Time{}
 }
 
 // appliedLinkMissing — в работающем ядре нет основного сервера (было включено только МГТУ).
@@ -446,6 +609,17 @@ func (v *VPN) applyKeyInternal(url string) {
 		v.store.SetActiveURL(url)
 		return
 	}
+	// Подключён: заменяется только выход на сервер, трафик не выходит из туннеля (issue #14)
+	if v.Status().State == StateConnected {
+		if err := v.switchServerLive(url); err == nil {
+			v.store.SetActiveURL(url)
+			v.setState(StateConnected, "Новый ключ применён")
+			v.checkConnection()
+			return
+		} else {
+			logf("live server switch failed, restarting core: %v", err)
+		}
+	}
 	v.setState(StateConnecting, "Применение ключа…")
 	if err := v.startCore(url); err != nil {
 		logf("new key failed: %v", err)
@@ -470,6 +644,13 @@ func (v *VPN) applyKeyInternal(url string) {
 
 func (v *VPN) restartCore(okMessage string) {
 	if err := v.startCore(v.store.ActiveURL()); err != nil {
+		// Сеть пропала: прежнее ядро не останавливалось (сеть проверяется до остановки) — пусть работает,
+		// а не выключается VPN и трафик не идёт открыто
+		var ne *networkError
+		if errors.As(err, &ne) && v.inst != nil {
+			logf("core restart postponed: %v", err)
+			return
+		}
 		v.fail(err)
 		return
 	}
@@ -509,13 +690,13 @@ func (v *VPN) startCore(url string) error {
 	}
 	up, err := netenv.Refresh()
 	if err != nil {
-		return fmt.Errorf("Нет подключения к сети: %v", err)
+		return &networkError{err: fmt.Errorf("Нет подключения к сети: %v", err), noUplink: true}
 	}
 	var serverIP, method string
 	if link != nil {
 		serverIP, method, err = netenv.ResolveServer(context.Background(), link.Server)
 		if err != nil {
-			return err
+			return &networkError{err: err}
 		}
 		logf("server %s -> %s (%s)", link.Server, serverIP, method)
 	}
@@ -583,6 +764,7 @@ func (v *VPN) stopCore() {
 // сохраняется для следующего запуска: выход из приложения).
 func (v *VPN) stopEverything(resetFlags bool) {
 	v.mainOn = false
+	v.stopNetWait()
 	if resetFlags {
 		v.store.SetBmstuEnabled(false)
 	}
@@ -619,8 +801,9 @@ func (v *VPN) checkConnection() {
 // ---------- Слежение за сетью ----------
 
 // watchNetwork раз в 3 с проверяет физическую сеть. Сменился DNS (дом -> мобильный интернет) —
-// ядро перезапускается, чтобы российские домены резолвились через DNS новой сети; сменился
-// интерфейс — переподключается туннель МГТУ (его UDP был привязан к прежней сети).
+// в работающем ядре меняется выход к DNS сети, чтобы российские домены резолвились через DNS новой
+// сети (ядро с TUN не перезапускается, issue #14); сменился интерфейс — переподключается туннель МГТУ
+// (его UDP был привязан к прежней сети).
 func (v *VPN) watchNetwork() {
 	if v.watching != nil {
 		return
@@ -646,9 +829,13 @@ func (v *VPN) watchNetwork() {
 				}
 				prev := v.lastUplink
 				v.lastUplink = up
-				if up.DNS != v.appliedDNS {
+				// Сеть без DNS (ещё не выдан) — остаётся прежний, пока не появится новый
+				if up.DNS != v.appliedDNS && up.DNS != "" {
 					logf("network DNS changed: %q -> %q", v.appliedDNS, up.DNS)
-					v.restartCore("Подключено (сменилась сеть)")
+					if err := v.switchNetDNSLive(up.DNS); err != nil {
+						logf("network DNS live switch: %v, restarting core", err)
+						v.restartCore("Подключено (сменилась сеть)")
+					}
 				}
 				if prev != nil && (prev.Index != up.Index || prev.Name != up.Name) && v.store.BmstuEnabled() {
 					logf("uplink changed: %s -> %s", prev.Name, up.Name)

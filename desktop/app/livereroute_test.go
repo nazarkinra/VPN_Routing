@@ -152,6 +152,78 @@ func TestLiveRerouteBmstu(t *testing.T) {
 	}
 }
 
+// Смена сервера (ключа) при подключённом VPN заменяет только выход proxy: новый выход сразу работает и
+// остаётся выходом по умолчанию, а DNS сети и маршрут МГТУ не трогаются (issue #14).
+func TestLiveReplaceProxy(t *testing.T) {
+	portA, hitsA := acceptor(t)
+	portB, hitsB := acceptor(t)
+	bmstuPort, bmstuHits := acceptor(t)
+	inst := startWithoutTun(t, buildTestConfig(t, portA, bmstuPort))
+	om := inst.GetFeature(outbound.ManagerType()).(outbound.Manager)
+
+	if err := liveReplaceOutbound(inst, buildTestConfig(t, portB, bmstuPort), "proxy"); err != nil {
+		t.Fatal(err)
+	}
+	if h := om.GetDefaultHandler(); h == nil || h.Tag() != "proxy" {
+		t.Fatalf("выход по умолчанию после замены: %v", h)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, err := xcore.Dial(ctx, inst, xnet.TCPDestination(xnet.DomainAddress("api.anthropic.com"), 443))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	_, _ = conn.Write([]byte("hello"))
+	select {
+	case <-hitsB:
+	case <-hitsA:
+		t.Fatal("соединение ушло на прежний сервер")
+	case <-ctx.Done():
+		t.Fatal("соединение никуда не ушло")
+	}
+	// Маршрут МГТУ остался на месте
+	if got := dialBmstu(t, inst, hitsB, bmstuHits); got != "bmstu" {
+		t.Fatalf("после смены сервера bmstu.ru ушёл в %s", got)
+	}
+	if err := liveReplaceOutbound(inst, buildTestConfig(t, portB, 0), "нет-такого"); err == nil {
+		t.Fatal("замена несуществующего выхода должна давать ошибку")
+	}
+}
+
+// Выход к DNS сети заменяется на ходу: в ядре оказывается выход с новым адресом сети.
+func TestLiveReplaceNetDNS(t *testing.T) {
+	proxyPort, _ := acceptor(t)
+	link, err := core.ParseLink(fmt.Sprintf("vless://11111111-1111-4111-8111-111111111111@127.0.0.1:%d?type=tcp&security=none#t", proxyPort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	build := func(dns string) string {
+		cfg, err := core.BuildConfig(link, "127.0.0.1", dns, nil, core.AllBuiltins(), nil, core.AppRules{}, nil,
+			core.TunOptions{Name: "test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+	inst := startWithoutTun(t, build("192.168.1.1"))
+	om := inst.GetFeature(outbound.ManagerType()).(outbound.Manager)
+	before := om.GetHandler(core.NetDNSTag)
+	if before == nil {
+		t.Fatal("нет выхода к DNS сети")
+	}
+	if err := liveReplaceOutbound(inst, build("10.0.0.1"), core.NetDNSTag); err != nil {
+		t.Fatal(err)
+	}
+	after := om.GetHandler(core.NetDNSTag)
+	if after == nil || after == before {
+		t.Fatal("выход к DNS сети не заменён")
+	}
+	if h := om.GetDefaultHandler(); h == nil || h.Tag() != "proxy" {
+		t.Fatalf("выход по умолчанию сменился: %v", h)
+	}
+}
+
 // routeTag — выход, который маршрутизатор ядра выбирает для TCP-соединения к host:443
 // ("" — ни одно правило не подошло, то есть первый выход, основной сервер).
 func routeTag(t *testing.T, inst *xcore.Instance, host string) string {
