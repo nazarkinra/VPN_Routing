@@ -195,6 +195,8 @@ type powerButton struct {
 	img        *canvas.Image
 	onTap      func()
 	state      string
+	// drawn — цвета уже выставлены для state (первый SetState из конструктора выставляет всегда)
+	drawn bool
 }
 
 func newPowerButton(onTap func()) *powerButton {
@@ -207,6 +209,12 @@ func newPowerButton(onTap func()) *powerButton {
 }
 
 func (p *powerButton) SetState(state string) {
+	// Состояние приходит каждую секунду; та же картинка заново не перерисовывается (новая тема — новое окно
+	// с новыми кнопками, см. UI.rebuild)
+	if p.drawn && state == p.state {
+		return
+	}
+	p.drawn = true
 	pal := themePal()
 	p.state = state
 	p.core.StrokeWidth = 0

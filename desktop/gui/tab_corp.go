@@ -149,24 +149,17 @@ func (t *corpTab) update(st *api.State, force bool) {
 		detail = "Сначала укажите логин и пароль в разделе «Учётные данные»"
 	}
 	t.power.SetState(power)
-	t.stateTitle.Text = head
-	t.stateTitle.Color = themePal().text
-	t.stateTitle.Refresh()
-	t.stateDetail.Importance = important
-	if t.stateDetail.Text != detail {
-		t.stateDetail.SetText(detail)
-	} else {
-		t.stateDetail.Refresh()
-	}
+	setTitle(t.stateTitle, head, themePal().text)
+	setLabel(t.stateDetail, detail, important)
 
 	if b.HasOvpn {
-		t.profile.SetText("МГТУ им. Н. Э. Баумана · " + b.Profile)
-		t.fileTitle.SetText("Загруженный .ovpn")
-		t.fileInfo.SetText(b.FileInfo)
+		setText(t.profile, "МГТУ им. Н. Э. Баумана · "+b.Profile)
+		setText(t.fileTitle, "Загруженный .ovpn")
+		setText(t.fileInfo, b.FileInfo)
 	} else {
-		t.profile.SetText("Профиль не загружен")
-		t.fileTitle.SetText("Файл .ovpn не загружен")
-		t.fileInfo.SetText("Нажмите «Импорт» и выберите .ovpn, выданный университетом")
+		setText(t.profile, "Профиль не загружен")
+		setText(t.fileTitle, "Файл .ovpn не загружен")
+		setText(t.fileInfo, "Нажмите «Импорт» и выберите .ovpn, выданный университетом")
 	}
 	if b.HasPrev {
 		t.restore.Show()
@@ -174,23 +167,23 @@ func (t *corpTab) update(st *api.State, force bool) {
 		t.restore.Hide()
 	}
 	if b.User != "" {
-		t.credUser.SetText(b.User)
+		setText(t.credUser, b.User)
 	} else {
-		t.credUser.SetText("Не заданы")
+		setText(t.credUser, "Не заданы")
 	}
 	if b.HasCredentials {
-		t.credPass.SetText("Пароль: ••••••••")
+		setText(t.credPass, "Пароль: ••••••••")
 	} else {
-		t.credPass.SetText("Логин и пароль не заданы")
+		setText(t.credPass, "Логин и пароль не заданы")
 	}
 
 	// Статистика, как в OpenVPN Connect: время, адрес, трафик и скорость
 	if s.State == "up" && b.Enabled {
 		t.stats.Show()
 		if s.UpSince > 0 {
-			t.statDuration.SetText(fmtDuration(time.Since(time.UnixMilli(s.UpSince))))
+			setText(t.statDuration, fmtDuration(time.Since(time.UnixMilli(s.UpSince))))
 		}
-		t.statAddress.SetText(orDash(s.LocalIP))
+		setText(t.statAddress, orDash(s.LocalIP))
 		now := time.Now()
 		in, out := fmtBytes(s.BytesIn), fmtBytes(s.BytesOut)
 		if !t.lastAt.IsZero() && now.Sub(t.lastAt) > 500*time.Millisecond {
@@ -199,8 +192,8 @@ func (t *corpTab) update(st *api.State, force bool) {
 			out += "  ·  " + fmtBytes(int64(float64(max(0, s.BytesOut-t.lastOut))/dt)) + "/с"
 		}
 		t.lastIn, t.lastOut, t.lastAt = s.BytesIn, s.BytesOut, now
-		t.statIn.SetText(in)
-		t.statOut.SetText(out)
+		setText(t.statIn, in)
+		setText(t.statOut, out)
 	} else {
 		t.stats.Hide()
 		t.lastAt = time.Time{}

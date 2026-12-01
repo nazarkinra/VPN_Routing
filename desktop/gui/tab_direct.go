@@ -52,7 +52,7 @@ func newDirectTab(u *UI) *directTab {
 func (t *directTab) update(st *api.State, force bool) {
 	d := st.Direct
 	if d.Disabled > 0 {
-		t.restore.SetText(fmt.Sprintf("Вернуть встроенные (%d)", d.Disabled))
+		setButtonText(t.restore, fmt.Sprintf("Вернуть встроенные (%d)", d.Disabled))
 		t.restore.Show()
 	} else {
 		t.restore.Hide()

@@ -177,70 +177,72 @@ func (t *settingsTab) update(st *api.State, force bool) {
 	} else {
 		t.autostart.Disable()
 	}
+	autostartText := "Запускать при загрузке (служба systemd)"
 	if win {
-		t.autostart.Text = "Запускать вместе с Windows"
+		autostartText = "Запускать вместе с Windows"
 		if t.u.o.Service {
-			t.autoHint.SetText("Служба VPN стартует при загрузке, значок в трее появляется при входе. Подключаться ли сразу — настройка ниже.")
+			setText(t.autoHint, "Служба VPN стартует при загрузке, значок в трее появляется при входе. Подключаться ли сразу — настройка ниже.")
 		} else {
-			t.autoHint.SetText("Без запроса прав: задача планировщика с наивысшими правами. Окно не открывается — значок в трее.")
+			setText(t.autoHint, "Без запроса прав: задача планировщика с наивысшими правами. Окно не открывается — значок в трее.")
 		}
 		t.dnsLeakRow.Show()
 		t.killRow.Show()
 	} else {
-		t.autostart.Text = "Запускать при загрузке (служба systemd)"
-		t.autoHint.SetText("Служба vpnrouting.service, как bmstu-vpn на Raspberry Pi: VPN работает и без открытого окна. " +
+		setText(t.autoHint, "Служба vpnrouting.service, как bmstu-vpn на Raspberry Pi: VPN работает и без открытого окна. "+
 			"Значок в трее появляется при входе в систему.")
 		t.dnsLeakRow.Hide()
 		t.killRow.Hide()
 	}
-	t.autostart.Refresh()
+	if t.autostart.Text != autostartText {
+		t.autostart.Text = autostartText
+		t.autostart.Refresh()
+	}
 	cli := "vpnrouting"
 	if win {
 		cli = "vpnrouting.exe"
 	}
-	t.commands.SetText(fmt.Sprintf("%[1]s connect      включить VPN\n%[1]s disconnect   выключить VPN\n"+
+	setText(t.commands, fmt.Sprintf("%[1]s connect      включить VPN\n%[1]s disconnect   выключить VPN\n"+
 		"%[1]s toggle       переключить\n%[1]s status       состояние\n%[1]s open         открыть это окно", cli))
-	t.version.SetText("VPN routing " + st.Version)
-	t.configPath.SetText(st.ConfigPath + " — UUID, ключи и пароли скрыты, файл можно показать кому угодно")
+	setText(t.version, "VPN routing "+st.Version)
+	setText(t.configPath, st.ConfigPath+" — UUID, ключи и пароли скрыты, файл можно показать кому угодно")
 
+	// Сначала итог, потом один раз применить: раньше кнопки каждую секунду прятались и показывались снова,
+	// а описание при ошибке переписывалось дважды — две перерисовки на каждый опрос
 	up := st.Update
-	t.updInstall.Hide()
-	t.updProgress.Hide()
-	t.updCheck.Show()
+	title, detail := "Версия "+up.Current, "Проверка раз в 3 часа, файл версии — в репозитории на GitHub"
+	showCheck, showInstall, showProgress := true, false, false
 	switch {
 	case up.Ready:
-		t.updTitle.SetText("Обновлено")
-		t.updDetail.SetText("Приложение перезапускается…")
-		t.updCheck.Hide()
+		title, detail, showCheck = "Обновлено", "Приложение перезапускается…", false
 	case up.Downloading:
 		name := ""
 		if up.Info != nil {
 			name = up.Info.VersionName
 		}
-		t.updTitle.SetText("Загрузка версии " + name)
-		t.updCheck.Hide()
+		title, showCheck = "Загрузка версии "+name, false
 		if up.Total > 0 {
-			t.updProgress.Show()
+			showProgress = true
 			t.updProgress.SetValue(float64(up.Done) / float64(up.Total))
-			t.updDetail.SetText(fmtBytes(up.Done) + " из " + fmtBytes(up.Total))
+			detail = fmtBytes(up.Done) + " из " + fmtBytes(up.Total)
 		} else {
-			t.updDetail.SetText(fmtBytes(up.Done))
+			detail = fmtBytes(up.Done)
 		}
 	case up.Newer && up.Info != nil:
-		t.updTitle.SetText("Доступна версия " + up.Info.VersionName)
-		d := up.Info.Notes
+		title = "Доступна версия " + up.Info.VersionName
+		detail = up.Info.Notes
 		if up.Info.Size > 0 {
-			d += " · " + fmtBytes(up.Info.Size)
+			detail += " · " + fmtBytes(up.Info.Size)
 		}
-		t.updDetail.SetText(d)
-		t.updInstall.Show()
-	default:
-		t.updTitle.SetText("Версия " + up.Current)
-		t.updDetail.SetText("Проверка раз в 3 часа, файл версии — в репозитории на GitHub")
+		showInstall = true
 	}
 	if up.Error != "" {
-		t.updDetail.SetText("Обновление не скачалось: " + up.Error)
+		detail = "Обновление не скачалось: " + up.Error
 	}
+	setText(t.updTitle, title)
+	setText(t.updDetail, detail)
+	setVisible(t.updCheck, showCheck)
+	setVisible(t.updInstall, showInstall)
+	setVisible(t.updProgress, showProgress)
 	if up.Checking {
 		t.updCheck.Disable()
 	} else {

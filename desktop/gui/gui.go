@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"fyne.io/fyne/v2"
@@ -91,7 +92,18 @@ type UI struct {
 
 	// visible — окно на экране (не спрятано в трей); renderChecking — идёт проверка отрисовки (render.go)
 	visible, renderChecking bool
+	// shown — то же, что visible, для опроса состояния (он идёт в своей горутине); wake — окно только что
+	// показали: опросить сразу, не дожидаясь конца паузы
+	shown atomic.Bool
+	wake  chan struct{}
 }
+
+// Опрос состояния: пока окно на экране — раз в секунду (идёт время подключения), в трее — реже: там
+// видны только значок и меню. Команды (act) и показ окна перечитывают состояние сразу.
+const (
+	pollVisible = time.Second
+	pollHidden  = 5 * time.Second
+)
 
 var appIcon = fyne.NewStaticResource("vpnrouting.png", assets.IconPNG)
 
@@ -109,7 +121,7 @@ func New(o Options) *UI {
 	a := fapp.NewWithID("ru.vpnrouting.desktop")
 	a.Settings().SetTheme(appTheme{})
 	a.SetIcon(appIcon)
-	u := &UI{o: o, app: a}
+	u := &UI{o: o, app: a, wake: make(chan struct{}, 1)}
 	u.win = a.NewWindow("VPN routing")
 	u.win.SetIcon(appIcon)
 	u.win.Resize(fyne.NewSize(900, 680))
@@ -130,7 +142,7 @@ func New(o Options) *UI {
 	if o.Tray {
 		u.setupTray()
 		u.win.SetCloseIntercept(func() {
-			u.visible = false
+			u.setVisible(false)
 			u.win.Hide()
 		})
 	}
@@ -218,7 +230,26 @@ func (u *UI) pollLoop() {
 	for {
 		st, err := u.o.Client.State()
 		fyne.Do(func() { u.apply(st, err) })
-		time.Sleep(time.Second)
+		pause := pollVisible
+		if !u.shown.Load() {
+			pause = pollHidden
+		}
+		select {
+		case <-time.After(pause):
+		case <-u.wake:
+		}
+	}
+}
+
+// setVisible — окно показали или спрятали в трей. Поток окна.
+func (u *UI) setVisible(v bool) {
+	u.visible = v
+	u.shown.Store(v)
+	if v {
+		select {
+		case u.wake <- struct{}{}:
+		default: // опрос уже разбужен
+		}
 	}
 }
 
@@ -259,6 +290,12 @@ func (u *UI) apply(st *api.State, err error) {
 func (u *UI) render(force bool) {
 	st := u.state()
 	if st == nil {
+		return
+	}
+	// Окно в трее: вкладки не видны — обновятся при показе (опрос сразу, сравнение с прошлым состоянием)
+	if !u.visible {
+		u.updateTray(st)
+		u.maybeOfferUpdate(st)
 		return
 	}
 	switch u.tabs.SelectedIndex() {

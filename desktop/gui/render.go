@@ -22,7 +22,7 @@ import (
 
 // checkRender — окно только что показано: проверить отрисовку (один раз за запуск). Поток окна.
 func (u *UI) checkRender() {
-	u.visible = true
+	u.setVisible(true)
 	if u.renderChecking {
 		return
 	}

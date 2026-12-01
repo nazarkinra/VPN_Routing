@@ -86,11 +86,9 @@ func newVPNTab(u *UI) *vpnTab {
 func (t *vpnTab) update(st *api.State, force bool) {
 	v := st.VPN
 	t.power.SetState(string(v.State))
-	t.statusTitle.Text = stateTitles[string(v.State)]
-	t.statusTitle.Color = themePal().text
-	t.statusTitle.Refresh()
+	setTitle(t.statusTitle, stateTitles[string(v.State)], themePal().text)
 	detail := ""
-	t.statusDetail.Importance = widget.MediumImportance
+	importance := widget.MediumImportance
 	switch v.State {
 	case "connected":
 		var parts []string
@@ -101,7 +99,7 @@ func (t *vpnTab) update(st *api.State, force bool) {
 			parts = append(parts, fmt.Sprintf("%d мс", v.Delay))
 		} else if v.Delay < 0 {
 			parts = append(parts, "сервер не отвечает")
-			t.statusDetail.Importance = widget.DangerImportance
+			importance = widget.DangerImportance
 		}
 		detail = strings.Join(parts, " · ")
 		if strings.Contains(v.Message, "не отвечает") || strings.Contains(v.Message, "не применён") {
@@ -113,17 +111,13 @@ func (t *vpnTab) update(st *api.State, force bool) {
 		t.check.Hide()
 	case "error":
 		detail = v.Message
-		t.statusDetail.Importance = widget.DangerImportance
+		importance = widget.DangerImportance
 		t.check.Hide()
 	default:
 		detail = v.Message
 		t.check.Hide()
 	}
-	if t.statusDetail.Text != detail {
-		t.statusDetail.SetText(detail)
-	} else {
-		t.statusDetail.Refresh()
-	}
+	setLabel(t.statusDetail, detail, importance)
 	t.updateRest(st, force)
 }
 
