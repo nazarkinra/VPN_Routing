@@ -19,4 +19,7 @@ type TunnelInfo struct {
 
 	// PeerID is the peer-id assigned to us by the remote.
 	PeerID int
+
+	// DNS — VPN routing: DNS-серверы из «dhcp-option DNS» (внутренние имена сети за туннелем).
+	DNS []string
 }

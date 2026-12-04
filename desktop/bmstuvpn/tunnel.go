@@ -74,6 +74,9 @@ type Tunnel struct {
 	up      bool
 	down    atomic.Bool
 	started bool
+	// localIP — адрес в туннеле; читается без t.mu: Stop держит t.mu, пока закрывает OpenVPN, и запрос
+	// состояния из окна не должен его ждать (issue #17)
+	localIP atomic.Value
 
 	// Байты IP-пакетов через туннель (для статистики, как в OpenVPN Connect)
 	bytesIn  atomic.Int64
@@ -129,7 +132,7 @@ func (t *Tunnel) Start(ovpn, username, password, remoteIP, probeAddr string, pro
 		return fmt.Errorf("%v%s", err, t.log.authHint())
 	}
 	t.vtun = vtun
-	t.closers = append(t.closers, func() { _ = vtun.Close() })
+	t.closers = append(t.closers, func() { closeWithTimeout(t.log, vtun, closeTimeout) })
 
 	local, err := netip.ParseAddr(vtun.LocalAddr().String())
 	if err != nil {
@@ -142,6 +145,7 @@ func (t *Tunnel) Start(ovpn, username, password, remoteIP, probeAddr string, pro
 		return fmt.Errorf("netstack: %w", err)
 	}
 	t.tnet = tnet
+	t.localIP.Store(local.String())
 	t.closers = append(t.closers, func() { _ = dev.Close() })
 
 	// Пакеты: туннель OpenVPN -> netstack
@@ -193,10 +197,11 @@ func (t *Tunnel) Start(ovpn, username, password, remoteIP, probeAddr string, pro
 		go t.probe(ctx, probeAddr)
 	}
 
-	proxy.s.attach(tnet)
+	dns := vtun.DNSServers()
+	proxy.s.attach(tnet, dns)
 	t.closers = append(t.closers, func() { proxy.s.detach(tnet) })
 	t.up = true
-	t.log.Infof("туннель поднят: адрес %s", local)
+	t.log.Infof("туннель поднят: адрес %s, DNS %v", local, dns)
 	return nil
 }
 
@@ -307,14 +312,30 @@ func (t *Tunnel) IsAlive() bool {
 	return t.up && !t.down.Load()
 }
 
-// LocalIP — адрес, выданный сервером в туннеле.
+// LocalIP — адрес, выданный сервером в туннеле. Не блокируется (см. localIP).
 func (t *Tunnel) LocalIP() string {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.vtun == nil {
-		return ""
+	s, _ := t.localIP.Load().(string)
+	return s
+}
+
+// closeTimeout — сколько ждать закрытия клиента OpenVPN.
+const closeTimeout = 3 * time.Second
+
+// closeWithTimeout закрывает клиент OpenVPN, но не ждёт дольше d. Close ждёт завершения всех его рабочих
+// горутин; после сна ноутбука одна из них может не вернуться, и тогда вместе с ней висели бы остановка
+// туннеля, выключение VPN и ответы окну — окно считало службу незапущенной (issue #17). Застрявшая
+// горутина остаётся, но всё остальное продолжает работать.
+func closeWithTimeout(log *ringLog, c interface{ Close() error }, d time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		_ = c.Close()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(d):
+		log.Warnf("клиент OpenVPN не закрылся за %v, туннель брошен", d)
 	}
-	return t.vtun.LocalAddr().String()
 }
 
 // Log — последние строки журнала туннеля (для диагностики).

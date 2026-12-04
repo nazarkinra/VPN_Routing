@@ -145,3 +145,20 @@ func Test_parseServerControlMessage(t *testing.T) {
 		t.Errorf("parseServerControlMessage(). got R2 = %v, want %v", gotKeySource.R2, wantRandom2)
 	}
 }
+
+// VPN routing: несколько «dhcp-option DNS» — все адреса по порядку, прочие dhcp-option пропускаются.
+func Test_PushedDNS(t *testing.T) {
+	resp := []byte("PUSH_REPLY,route-gateway 10.8.0.1,dhcp-option DOMAIN bmstu.ru,dhcp-option DNS 10.1.1.1,ifconfig 10.8.0.6 255.255.255.0,dhcp-option DNS 10.1.1.2,dhcp-option DNS bad\x00")
+	got := pushedDNS(resp)
+	want := []string{"10.1.1.1", "10.1.1.2"}
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatal(diff)
+	}
+	ti, err := parseServerPushReply(model.NewTestLogger(), resp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if diff := cmp.Diff(want, ti.DNS); diff != "" {
+		t.Fatal(diff)
+	}
+}

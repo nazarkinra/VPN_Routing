@@ -300,6 +300,7 @@ func (m *Manager) UpdateTunnelInfo(ti *model.TunnelInfo) {
 	m.tunnelInfo.GW = ti.GW
 	m.tunnelInfo.PeerID = ti.PeerID
 	m.tunnelInfo.NetMask = ti.NetMask
+	m.tunnelInfo.DNS = append([]string(nil), ti.DNS...)
 
 	m.logger.Infof("Tunnel IP: %s", ti.IP)
 	m.logger.Infof("Gateway IP: %s", ti.GW)
@@ -316,5 +317,6 @@ func (m *Manager) TunnelInfo() model.TunnelInfo {
 		MTU:     m.tunnelInfo.MTU,
 		NetMask: m.tunnelInfo.NetMask,
 		PeerID:  m.tunnelInfo.PeerID,
+		DNS:     append([]string(nil), m.tunnelInfo.DNS...),
 	}
 }

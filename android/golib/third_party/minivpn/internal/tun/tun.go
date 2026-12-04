@@ -243,6 +243,11 @@ func (t *tunBioAddr) String() string {
 	return t.addr
 }
 
+// DNSServers — VPN routing: DNS-серверы, выданные сервером («dhcp-option DNS»).
+func (t *TUN) DNSServers() []string {
+	return t.session.TunnelInfo().DNS
+}
+
 // NetMask returns the configured net mask for the TUN interface.
 func (t *TUN) NetMask() net.IPMask {
 	return net.IPMask(net.ParseIP(t.session.TunnelInfo().NetMask))

@@ -1,23 +1,23 @@
 {
-  "versionCode": 15,
-  "versionName": "2.6",
-  "notes": "Kill switch: в настройках — «Блокировать интернет без VPN». Пока VPN включён, но ещё подключается, ждёт сеть или перезапускается, интернет у других программ заблокирован",
-  "date": "2026-11-29",
+  "versionCode": 16,
+  "versionName": "2.7",
+  "notes": "Внутренние сайты МГТУ (sup, skv) открываются через DNS университета; после сна сеть и окно больше не зависают; неудачное обновление подписки повторяется само; окно меньше нагружает процессор",
+  "date": "2026-12-04",
   "files": {
     "linux-amd64": {
       "file": "VPN_routing-linux-amd64.tar.gz",
-      "size": 23453799,
-      "sha256": "3d331de647dc8fcbbd2e2768553605a3454415143b3e560526bca501354c45a1"
+      "size": 23510521,
+      "sha256": "11f27ae1b9b18ed4ec217e2a375cbf2a83b1131e9536f36abc2f97c6e3fe0ec0"
     },
     "windows-amd64": {
       "file": "VPN_routing-windows.zip",
-      "size": 48388295,
-      "sha256": "c50c2c3c0bf2c8f71bbf30d952223ab29a2b1307923bdf0f7c556eb5800bf2f0"
+      "size": 48418148,
+      "sha256": "9449683aef312ccb04a2679310953d32209677209c617d8fea64fe5b3403a143"
     },
     "windows-setup": {
       "file": "VPN_routing-setup.exe",
-      "size": 49186304,
-      "sha256": "ef7ebd55f87702d9a6a04ed84518e217f7ee7eae06bb515d0284702abd4fb7ac"
+      "size": 49195008,
+      "sha256": "b735b370d34bfb875d5409a32caef3a8dee34921920ea8b5afe29122b1248aed"
     }
   }
 }

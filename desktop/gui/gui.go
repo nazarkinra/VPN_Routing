@@ -7,10 +7,12 @@ package gui
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
 	"math"
+	"net"
 	"os"
 	"strconv"
 	"strings"
@@ -320,7 +322,13 @@ func (u *UI) showOffline(err error) {
 		return
 	}
 	u.offline = true
-	msg := widget.NewLabelWithStyle("Служба VPN routing не запущена", fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
+	head := "Служба VPN routing не запущена"
+	// Соединение есть, но ответа нет — служба работает и занята, запускать её заново бесполезно (issue #17)
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		head = "Служба VPN routing не отвечает"
+	}
+	msg := widget.NewLabelWithStyle(head, fyne.TextAlignLeading, fyne.TextStyle{Bold: true})
 	detail := wrapped(err.Error() + ". Окно подключится к ней само, как только она заработает.")
 	objs := []fyne.CanvasObject{msg, detail}
 	if u.o.StartService != nil {

@@ -4,6 +4,7 @@ import (
 	"os"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"vpnrouting/desktop/api"
@@ -74,6 +75,7 @@ func startBackend(dir string, flags map[string]bool) *backend {
 		return ms, true
 	}
 	go b.vpn.DelayLoop(b.quitCh)
+	go b.vpn.ResumeLoop(b.quitCh)
 	b.updater = app.NewUpdater(store, dir)
 	// Свои исключения, уже покрытые встроенными правилами (ya.ru при .ru), убираются из списка
 	store.CompactExceptions()
@@ -102,13 +104,18 @@ func startBackend(dir string, flags map[string]bool) *backend {
 	}
 	b.server.Serve(ln)
 
-	// Устаревшие подписки обновляются при запуске и затем раз в полчаса
-	go func() {
-		b.servers.RefreshAll(true)
-		for range time.Tick(30 * time.Minute) {
-			b.servers.RefreshAll(true)
+	// Устаревшие подписки обновляются при запуске и затем по мере надобности; неудачное обновление
+	// повторяется через 1, 2, 4… минуты, а как только VPN подключился — сразу (issue #14)
+	go b.servers.RefreshDueLoop(b.quitCh)
+	var wasConnected atomic.Bool
+	b.vpn.OnChange(func() {
+		connected := b.vpn.Status().State == app.StateConnected
+		if connected && !wasConnected.Swap(true) {
+			b.servers.RetryFailed()
+		} else if !connected {
+			wasConnected.Store(false)
 		}
-	}()
+	})
 	// Части VPN поднимаются, как были: основной — по флагу или настройке, МГТУ — если был включён
 	switch {
 	case flags["connect"] || store.Prefs().ConnectOnStart:

@@ -15,6 +15,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"strconv"
 	"strings"
 
@@ -150,7 +151,23 @@ func parseServerPushReply(logger model.Logger, resp []byte) (*model.TunnelInfo, 
 	optsMap := pushedOptionsAsMap(resp)
 	logger.Infof("Server pushed options: %v", optsMap)
 	ti := newTunnelInfoFromPushedOptions(optsMap)
+	// VPN routing: «dhcp-option DNS» может повторяться, а в optsMap остаётся только последняя
+	ti.DNS = pushedDNS(resp)
 	return ti, nil
+}
+
+// pushedDNS — VPN routing: все адреса из «dhcp-option DNS <ip>» в ответе PUSH_REPLY, по порядку.
+func pushedDNS(resp []byte) []string {
+	var out []string
+	for _, opt := range strings.Split(strings.TrimRight(string(resp), "\x00"), ",") {
+		f := strings.Fields(opt)
+		if len(f) == 3 && f[0] == "dhcp-option" && strings.EqualFold(f[1], "DNS") {
+			if ip := net.ParseIP(f[2]); ip != nil {
+				out = append(out, ip.String())
+			}
+		}
+	}
+	return out
 }
 
 type remoteOptions map[string][]string

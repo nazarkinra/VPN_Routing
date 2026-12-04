@@ -126,13 +126,16 @@ func (b *Bmstu) reportError(msg string) {
 // Status — снимок для экрана (статистика как в OpenVPN Connect).
 func (b *Bmstu) Status() BmstuStatus {
 	b.mu.Lock()
-	defer b.mu.Unlock()
 	st := BmstuStatus{State: b.state, Message: b.message}
-	if t := b.current; t != nil {
+	t := b.current
+	if t != nil && !b.upSince.IsZero() {
+		st.UpSince = b.upSince.UnixMilli()
+	}
+	b.mu.Unlock()
+	// Туннель спрашивается без b.mu: окно опрашивает состояние раз в секунду, и ничто в туннеле не должно
+	// задерживать ответ (issue #17)
+	if t != nil {
 		st.BytesIn, st.BytesOut, st.LocalIP = t.BytesIn(), t.BytesOut(), t.LocalIP()
-		if !b.upSince.IsZero() {
-			st.UpSince = b.upSince.UnixMilli()
-		}
 	}
 	return st
 }

@@ -237,3 +237,31 @@ func routeTag(t *testing.T, inst *xcore.Instance, host string) string {
 	}
 	return route.GetOutboundTag()
 }
+
+// После сна выход на сервер пересоздаётся в работающем ядре (мёртвое мультиплексированное соединение
+// уходит вместе со старым выходом), выход по умолчанию остаётся proxy (issue #17).
+func TestRefreshOutboundsAfterSleep(t *testing.T) {
+	proxyPort, _ := acceptor(t)
+	store, err := OpenStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	link, err := core.ParseLink(fmt.Sprintf("vless://11111111-1111-4111-8111-111111111111@127.0.0.1:%d?type=tcp&security=none#t", proxyPort))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst := startWithoutTun(t, buildTestConfig(t, proxyPort, 0))
+	v := &VPN{store: store, dataDir: t.TempDir(), inst: inst, mainOn: true, diagLink: link, diagIP: "127.0.0.1"}
+	om := inst.GetFeature(outbound.ManagerType()).(outbound.Manager)
+	before := om.GetHandler("proxy")
+	if err := v.refreshOutboundsLive(); err != nil {
+		t.Fatal(err)
+	}
+	after := om.GetHandler("proxy")
+	if after == nil || after == before {
+		t.Fatal("выход proxy не пересоздан")
+	}
+	if h := om.GetDefaultHandler(); h == nil || h.Tag() != "proxy" {
+		t.Fatalf("выход по умолчанию после сна: %v", h)
+	}
+}

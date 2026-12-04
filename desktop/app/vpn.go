@@ -329,6 +329,85 @@ func (v *VPN) DelayLoop(stop <-chan struct{}) {
 	}
 }
 
+// resumeTick и resumeGap — как часто сверяются часы и какой пропуск считается сном.
+const (
+	resumeTick = 5 * time.Second
+	resumeGap  = 30 * time.Second
+)
+
+// ResumeLoop замечает выход из сна (часы прыгнули дальше, чем прошло тиков) и обновляет соединения
+// (onResume). Возвращается, когда закрывается stop.
+func (v *VPN) ResumeLoop(stop <-chan struct{}) {
+	t := time.NewTicker(resumeTick)
+	defer t.Stop()
+	last := time.Now().Round(0) // Round(0) — настенные часы: монотонные во сне могут стоять
+	for {
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+		}
+		now := time.Now().Round(0)
+		if gap := now.Sub(last); gap > resumeGap {
+			v.post(func() { v.onResume(gap) })
+		}
+		last = now
+	}
+}
+
+// onResume — ноутбук проснулся. Соединения к серверам за время сна умерли, а ядро об этом не знает:
+// мультиплексированное соединение с сервером VLESS висит, пока TCP не сдастся (минуты), и всё это время
+// сеть «не работает вообще» (issue #17). Выходы на серверы заменяются в работающем ядре (TUN и маршруты
+// остаются), туннель МГТУ переподключается. Только в рабочем потоке.
+func (v *VPN) onResume(gap time.Duration) {
+	logf("resume after sleep (%v)", gap.Round(time.Second))
+	if v.inst == nil {
+		return
+	}
+	if v.mainOn && !v.appliedLinkMissing() {
+		if err := v.refreshOutboundsLive(); err != nil {
+			logf("refresh outbounds after sleep: %v, restarting core", err)
+			v.restartCore("Подключено (после сна)")
+		}
+	}
+	if v.store.BmstuEnabled() {
+		v.bmstu.Restart()
+	}
+}
+
+// refreshOutboundsLive пересоздаёт в работающем ядре выходы на основной сервер и дополнительные туннели
+// с теми же адресами (имя заново не разрешается: сети сразу после сна может ещё не быть).
+func (v *VPN) refreshOutboundsLive() error {
+	v.mu.Lock()
+	inst := v.inst
+	v.mu.Unlock()
+	v.diagMu.Lock()
+	link, serverIP := v.diagLink, v.diagIP
+	v.diagMu.Unlock()
+	if inst == nil || link == nil {
+		return errors.New("основной VPN не запущен")
+	}
+	route, err := v.bmstuRoute(v.appliedBmstu)
+	if err != nil {
+		return err
+	}
+	config, err := v.liveConfig(link, serverIP, v.appliedDNS, route)
+	if err != nil {
+		return err
+	}
+	tags := []string{"proxy"}
+	for _, t := range v.appliedTunnels {
+		tags = append(tags, t.Tag)
+	}
+	for _, tag := range tags {
+		if err := liveReplaceOutbound(inst, config, tag); err != nil {
+			return fmt.Errorf("%s: %w", tag, err)
+		}
+	}
+	logf("outbounds refreshed after sleep: %v", tags)
+	return nil
+}
+
 // ---------- Рабочий поток ----------
 
 // Preflight — проверка перед подключением, зависящая от системы (wintun.dll на Windows).

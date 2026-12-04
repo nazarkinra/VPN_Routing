@@ -434,8 +434,8 @@ func TestConfigWithAllBuiltinsRemoved(t *testing.T) {
 			t.Fatal("правило с пустым списком доменов")
 		}
 	}
-	// Без доменов DNS сети не нужен: остаётся только DNS через VPN
-	if n := len(get(m, "dns", "servers").([]any)); n != len(ProxyDNS) {
+	// Без доменов DNS сети не нужен: остаётся только DNS через VPN (и DNS МГТУ для bmstu.ru)
+	if n := len(get(m, "dns", "servers").([]any)); n != len(ProxyDNS)+1 {
 		t.Fatalf("серверов DNS: %d", n)
 	}
 }
@@ -466,7 +466,8 @@ func TestNoPlainUDPDNSToExternalResolvers(t *testing.T) {
 			if !strings.Contains(addr, "://") && addr != NetDNSAddress {
 				t.Errorf("обычный DNS только от сети: %s", addr)
 			}
-			if ms, _ := srv["timeoutMs"].(float64); ms == 0 || ms > 3000 {
+			// DNS МГТУ ждём дольше: запрос идёт через туннель
+			if ms, _ := srv["timeoutMs"].(float64); ms == 0 || ms > 3000 && addr != "tcp://"+BmstuDNSAddress+":53" {
 				t.Errorf("тайм-аут %v у %s", srv["timeoutMs"], addr)
 			}
 		}
@@ -477,8 +478,8 @@ func TestNoPlainUDPDNSToExternalResolvers(t *testing.T) {
 func TestNetworkDNSFirstThenTCPAndDoH(t *testing.T) {
 	_, m := corpConfig(t, "195.19.33.202", nil)
 	servers := get(m, "dns", "servers").([]any)
-	want := []string{NetDNSAddress, "tcp+local://77.88.8.8", "https+local://1.1.1.1/dns-query",
-		"tcp://8.8.8.8", "https://1.1.1.1/dns-query"}
+	want := []string{"tcp://" + BmstuDNSAddress + ":53", NetDNSAddress, "tcp+local://77.88.8.8",
+		"https+local://1.1.1.1/dns-query", "tcp://8.8.8.8", "https://1.1.1.1/dns-query"}
 	if len(servers) != len(want) {
 		t.Fatalf("серверов %d", len(servers))
 	}
@@ -487,7 +488,7 @@ func TestNetworkDNSFirstThenTCPAndDoH(t *testing.T) {
 			t.Errorf("%d: %v, ждали %s", i, a, w)
 		}
 	}
-	if _, ok := servers[3].(map[string]any)["domains"]; ok {
+	if _, ok := servers[4].(map[string]any)["domains"]; ok {
 		t.Error("DNS через VPN — для всех доменов")
 	}
 }
@@ -609,7 +610,7 @@ func TestAppsExclude(t *testing.T) {
 		t.Fatal("нет правила по процессам")
 	}
 	for i, r := range rules {
-		if r["outboundTag"] == "bmstu" && i < first {
+		if r["outboundTag"] == "bmstu" && r["inboundTag"] == nil && i < first {
 			t.Error("правило МГТУ раньше исключения приложений")
 		}
 		if r["outboundTag"] == "dns-out" && i > first {
@@ -632,7 +633,8 @@ func TestAppsInclude(t *testing.T) {
 	for _, r := range rules[:n-2] {
 		switch r["outboundTag"] {
 		case "bmstu", "block":
-			if !hasProcess(r, "firefox") {
+			// Запросы DNS-модуля к DNS МГТУ (inboundTag dns-internal) — не от программ
+			if r["inboundTag"] == nil && !hasProcess(r, "firefox") {
 				t.Errorf("правило %v без условия процесса", r)
 			}
 		case "dns-out":
@@ -677,11 +679,11 @@ func TestCorpOnlyConfig(t *testing.T) {
 	}
 	servers := get(m, "dns", "servers").([]any)
 	want := []string{"195.19.33.202", "tcp+local://77.88.8.8", "https+local://1.1.1.1/dns-query"}
-	if len(servers) != len(want) {
-		t.Fatalf("серверов DNS %d", len(servers))
+	if len(servers) != len(want)+1 || servers[0].(map[string]any)["address"] != "tcp://"+BmstuDNSAddress+":53" {
+		t.Fatalf("серверов DNS %d, первый — DNS МГТУ: %v", len(servers), servers[0])
 	}
 	for i, w := range want {
-		srv := servers[i].(map[string]any)
+		srv := servers[i+1].(map[string]any)
 		if srv["address"] != w || srv["domains"] != nil {
 			t.Errorf("DNS %d: %v", i, srv)
 		}

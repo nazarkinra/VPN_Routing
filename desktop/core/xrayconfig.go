@@ -31,6 +31,20 @@ const (
 	NetDNSTag     = "net-dns"
 )
 
+// BmstuDNSAddress — адрес, под которым в конфиге значится DNS МГТУ: запросы к нему по TCP идут в прокси
+// туннеля МГТУ, а тот подставляет настоящий DNS, выданный сервером OpenVPN (bmstuvpn.DNSAlias). Внутренние
+// имена (sup.bmstu.ru, skv.bmstu.ru) есть только в нём (issue #16). Сервер в конфиге есть всегда, чтобы
+// VPN МГТУ включался на ходу; без МГТУ запросы к нему сразу отклоняются, и Xray спрашивает следующий DNS.
+const BmstuDNSAddress = "192.0.2.54"
+
+// bmstuDNSServer — DNS МГТУ для домена bmstu.ru (без skipFallback: если он недоступен, спрашиваются другие).
+func bmstuDNSServer() obj {
+	s := dnsServer("tcp://" + BmstuDNSAddress + ":53")
+	// Дольше обычного: запрос идёт через туннель, а прокси перебирает DNS МГТУ по 2 с на каждый
+	s["domains"], s["timeoutMs"] = arr{"domain:" + BmstuDomain}, 5000
+	return s
+}
+
 // NetDNSOutbound — выход к DNS текущей сети localDNS (UDP/TCP 53) напрямую.
 func NetDNSOutbound(localDNS string) obj {
 	return obj{"tag": NetDNSTag, "protocol": "freedom",
@@ -254,7 +268,7 @@ func dnsServer(address string) obj {
 // корпоративных сетях вроде Wi-Fi МГТУ внешний UDP 53 закрыт). Запасные — по TCP и DoH.
 func dnsConfig(localDNS string, direct, userDomains []string) obj {
 	domains := domainList(direct, userDomains)
-	var servers arr
+	servers := arr{bmstuDNSServer()}
 	// Российские домены и исключения — через DNS текущей сети (как local-dns на Pi), затем запасные.
 	// Без доменов такие серверы стали бы общими, поэтому при пустом списке они не добавляются
 	if len(domains) > 0 {
@@ -278,7 +292,7 @@ func dnsConfig(localDNS string, direct, userDomains []string) obj {
 
 // directDNSConfig — DNS без основного VPN: все домены через DNS сети, затем запасные (TCP и DoH напрямую).
 func directDNSConfig(localDNS string) obj {
-	var servers arr
+	servers := arr{bmstuDNSServer()}
 	if localDNS != "" {
 		s := dnsServer(localDNS)
 		s["port"] = 53
@@ -308,6 +322,12 @@ func toArr(items []string) arr {
 
 func routing(netDNS, netDNSOut string, builtins Builtins, userDomains, userCIDRs []string, bmstu, corpOnly bool, apps AppRules, tunnels []TunnelRoute) obj {
 	var rules arr
+	// DNS МГТУ — в прокси туннеля МГТУ; без МГТУ запрос сразу отклоняется (blackhole закрывает соединение)
+	bmstuDNSOut := "block"
+	if bmstu {
+		bmstuDNSOut = "bmstu"
+	}
+	rules = append(rules, rule("inboundTag", arr{"dns-internal"}, "ip", arr{BmstuDNSAddress}, "outboundTag", bmstuDNSOut))
 	// Запросы DNS-модуля к DNS сети идут напрямую (через выход net-dns), к 8.8.8.8 — через VPN (правило
 	// по умолчанию) (у запасных серверов «+local»: они и так идут мимо правил)
 	if netDNS != "" {
@@ -316,19 +336,22 @@ func routing(netDNS, netDNSOut string, builtins Builtins, userDomains, userCIDRs
 	// hijack-dns: любой DNS-запрос из туннеля обрабатывает DNS-модуль Xray. DNS запрашивает системный
 	// резолвер, а не сама программа, поэтому он одинаков для всех приложений
 	rules = append(rules, rule("inboundTag", arr{"tun-in"}, "port", "53", "outboundTag", "dns-out"))
-	if !corpOnly {
-		// Локальная сеть и VPN-протоколы — напрямую у любых приложений
-		rules = append(rules, rule("ip", toArr(PrivateCIDRs), "outboundTag", "direct"))
-		rules = append(rules, rule("port", DirectPorts, "outboundTag", "direct"))
-	}
 
 	// Правила, которые действуют на приложения «по нашим правилам»
 	var policy arr
-	// Сайты МГТУ — через туннель университета; домен известен из HTTP и TLS, поэтому только TCP
+	// Сайты МГТУ — через туннель университета; домен известен из HTTP и TLS, поэтому только TCP. Раньше
+	// правила «локальные сети напрямую»: у внутренних сайтов (sup.bmstu.ru) может быть адрес из частной сети,
+	// и они уходили бы мимо туннеля (issue #16)
 	if bmstu {
 		policy = append(policy, rule("domain", arr{"domain:" + BmstuDomain}, "network", "tcp", "outboundTag", "bmstu"))
 		// QUIC к сайтам МГТУ отклоняется: прокси туннеля только TCP, браузер перейдёт на TCP
 		policy = append(policy, rule("domain", arr{"domain:" + BmstuDomain}, "network", "udp", "port", "443", "outboundTag", "block"))
+	}
+	if !corpOnly {
+		// Локальная сеть и VPN-протоколы — напрямую. Среди правил «по нашим правилам», но для всех приложений
+		// итог тот же: исключённые и невыбранные программы и так идут напрямую
+		policy = append(policy, rule("ip", toArr(PrivateCIDRs), "outboundTag", "direct"))
+		policy = append(policy, rule("port", DirectPorts, "outboundTag", "direct"))
 	}
 	// Домены и подсети дополнительных туннелей — раньше «Напрямую»: выбор пользователя для конкретного
 	// сайта важнее общих правил (так можно пустить через туннель и сайт в зоне .ru)

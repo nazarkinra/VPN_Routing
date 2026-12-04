@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"vpnrouting/desktop/core"
 	"vpnrouting/desktop/netenv"
@@ -26,11 +27,83 @@ type Servers struct {
 	mu         sync.Mutex
 	pinging    map[string]bool
 	refreshing map[string]bool
+	// Неудачные обновления подписок: сколько подряд и когда последнее (повтор — refreshBackoff)
+	fails   map[string]int
+	lastTry map[string]time.Time
 }
 
 func NewServers(store *Store) *Servers {
 	return &Servers{store: store, sem: make(chan struct{}, 6),
-		pinging: map[string]bool{}, refreshing: map[string]bool{}}
+		pinging: map[string]bool{}, refreshing: map[string]bool{},
+		fails: map[string]int{}, lastTry: map[string]time.Time{}}
+}
+
+// SubscriptionRetryTick — как часто проверяется, не пора ли обновить подписки (RefreshDueLoop).
+const SubscriptionRetryTick = time.Minute
+
+// refreshBackoff — пауза перед повтором после fails неудач подряд: 1, 2, 4… минуты, не больше 30.
+// Раньше неудачное обновление (например, при запуске, пока сети ещё нет) повторялось только через
+// полчаса, и всё это время у подписки висела ошибка (issue #14).
+func refreshBackoff(fails int) time.Duration {
+	if fails <= 0 {
+		return 0
+	}
+	d := time.Minute
+	for i := 1; i < fails && d < 30*time.Minute; i++ {
+		d *= 2
+	}
+	if d > 30*time.Minute {
+		d = 30 * time.Minute
+	}
+	return d
+}
+
+// refreshDue — подписку пора обновить: устарела и пауза после прошлой неудачи прошла.
+func (s *Servers) refreshDue(sub *Subscription, now time.Time) bool {
+	if !sub.IsStale() && sub.Error == "" {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return now.Sub(s.lastTry[sub.ID]) >= refreshBackoff(s.fails[sub.ID])
+}
+
+// RefreshDue обновляет в фоне подписки, которые пора обновить (устаревшие и с ошибкой — с паузой
+// после неудач). Возвращает их число.
+func (s *Servers) RefreshDue() int {
+	n := 0
+	now := time.Now()
+	for _, sub := range s.store.Subscriptions() {
+		if s.refreshDue(&sub, now) {
+			n++
+			go func(id string) { _, _ = s.Refresh(id) }(sub.ID)
+		}
+	}
+	return n
+}
+
+// RetryFailed — появилась связь (VPN подключился): подписки с ошибкой обновляются сразу, без паузы.
+func (s *Servers) RetryFailed() {
+	for _, sub := range s.store.Subscriptions() {
+		if sub.Error != "" {
+			go func(id string) { _, _ = s.Refresh(id) }(sub.ID)
+		}
+	}
+}
+
+// RefreshDueLoop — обновление подписок при запуске и затем по мере надобности, пока не закрыт stop.
+func (s *Servers) RefreshDueLoop(stop <-chan struct{}) {
+	s.RefreshDue()
+	t := time.NewTicker(SubscriptionRetryTick)
+	defer t.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-t.C:
+			s.RefreshDue()
+		}
+	}
 }
 
 // IsPinging / IsRefreshing — для индикаторов в интерфейсе.
@@ -137,6 +210,14 @@ func (s *Servers) Refresh(id string) (int, error) {
 		hwid = s.store.DeviceID()
 	}
 	r, err := core.FetchStoredSubscription(context.Background(), netenv.HTTPClient(), sub.URL, hwid)
+	s.mu.Lock()
+	s.lastTry[id] = time.Now()
+	if err != nil {
+		s.fails[id]++
+	} else {
+		delete(s.fails, id)
+	}
+	s.mu.Unlock()
 	if err != nil {
 		s.store.SetSubscriptionError(id, err.Error())
 		logf("subscription %s: %v", sub.Title(), err)
