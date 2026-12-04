@@ -60,18 +60,30 @@ type socksServer struct {
 
 	mu sync.Mutex
 	// tnet — стек TCP/IP поверх туннеля OpenVPN или nil (тогда соединения идут напрямую).
-	tnet  *netstack.Net
+	tnet *netstack.Net
+	// dns — DNS-серверы МГТУ, выданные туннелем (dhcp-option DNS): на них уходят запросы к DNSAlias
+	dns   []string
 	conns map[net.Conn]struct{}
 	// tunnelConns — соединения через туннель: закрываются, когда туннель опускается.
 	tunnelConns map[net.Conn]struct{}
 }
 
 // attach направляет новые соединения в туннель.
-func (s *socksServer) attach(tnet *netstack.Net) {
+func (s *socksServer) attach(tnet *netstack.Net, dns []string) {
 	s.mu.Lock()
 	s.tnet = tnet
+	s.dns = dns
 	s.mu.Unlock()
 }
+
+// DNSAlias — адрес, под которым в конфиге Xray значится DNS МГТУ (TCP 53 через этот прокси). Настоящий
+// адрес сервер OpenVPN выдаёт только при подключении, а конфиг ядра собирается раньше: прокси подставляет
+// его сам. Внутренние имена вроде sup.bmstu.ru есть только в этом DNS (issue #16). Совпадает с
+// XrayConfig.BMSTU_DNS_ADDRESS.
+const DNSAlias = "192.0.2.54"
+
+// errNoBmstuDNS — туннель опущен или сервер не выдал DNS: Xray спросит следующий DNS-сервер.
+var errNoBmstuDNS = errors.New("DNS МГТУ недоступен")
 
 // detach возвращает прямой выход, если туннель tnet всё ещё текущий, и рвёт его соединения.
 func (s *socksServer) detach(tnet *netstack.Net) {
@@ -91,8 +103,16 @@ func (s *socksServer) detach(tnet *netstack.Net) {
 
 func (s *socksServer) dial(ctx context.Context, target string) (net.Conn, error) {
 	s.mu.Lock()
-	tnet := s.tnet
+	tnet, dns := s.tnet, s.dns
 	s.mu.Unlock()
+	host, port, _ := net.SplitHostPort(target)
+	if host == DNSAlias {
+		// DNS МГТУ — только через туннель: напрямую он недоступен, а ответ публичного DNS не нужен
+		if tnet == nil || len(dns) == 0 {
+			return nil, errNoBmstuDNS
+		}
+		return s.dialDNS(ctx, tnet, dns, port)
+	}
 	if tnet == nil {
 		// Приложение исключено из своего VPN: это прямой выход через Wi-Fi или мобильную сеть
 		d := net.Dialer{Control: protectControl}
@@ -102,6 +122,29 @@ func (s *socksServer) dial(ctx context.Context, target string) (net.Conn, error)
 	if err != nil {
 		return nil, err
 	}
+	return s.trackTunnel(tnet, c)
+}
+
+// dialDNS — соединение с первым отвечающим DNS МГТУ через туннель.
+func (s *socksServer) dialDNS(ctx context.Context, tnet *netstack.Net, dns []string, port string) (net.Conn, error) {
+	var last error
+	for _, ip := range dns {
+		// Неотвечающий сервер не должен съесть всё время запроса: Xray ждёт DNS МГТУ 5 с
+		c, err := func() (net.Conn, error) {
+			ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			return tnet.DialContext(ctx, "tcp", net.JoinHostPort(ip, port))
+		}()
+		if err == nil {
+			return s.trackTunnel(tnet, c)
+		}
+		last = err
+	}
+	return nil, last
+}
+
+// trackTunnel запоминает соединение через туннель tnet, чтобы закрыть его, когда туннель опустится.
+func (s *socksServer) trackTunnel(tnet *netstack.Net, c net.Conn) (net.Conn, error) {
 	s.mu.Lock()
 	if s.tnet == tnet {
 		s.tunnelConns[c] = struct{}{}

@@ -35,8 +35,8 @@ android {
         // Ядро Xray (libv2ray.aar) собрано под Android 7.0+
         minSdk 24
         targetSdk 32
-        versionCode 14
-        versionName "2.5"
+        versionCode 16
+        versionName "2.7"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
 

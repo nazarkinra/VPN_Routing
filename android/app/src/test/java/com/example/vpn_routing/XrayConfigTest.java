@@ -96,6 +96,64 @@ public class XrayConfigTest {
         assertFalse(c.toString().contains("\"bmstu\""));
     }
 
+    /** DNS МГТУ (issue #16): первый сервер, только для bmstu.ru, не запасной для остальных имён. */
+    @Test
+    public void bmstuDnsServerFirstOnlyForBmstu() throws Exception {
+        for (XrayConfig.BmstuRoute bmstu : new XrayConfig.BmstuRoute[]{null, new XrayConfig.BmstuRoute(1, "u", "p")}) {
+            for (JSONObject c : new JSONObject[]{build(REALITY, "reality-dns.json", bmstu), corpOnly(bmstu)}) {
+                JSONObject s = c.getJSONObject("dns").getJSONArray("servers").getJSONObject(0);
+                assertEquals("tcp://192.0.2.54:53", s.getString("address"));
+                assertEquals("[\"domain:bmstu.ru\"]", s.getJSONArray("domains").toString());
+                assertTrue("иначе DNS МГТУ спрашивался бы для всех имён", s.getBoolean("skipFallback"));
+                assertEquals(5000, s.getInt("timeoutMs"));
+            }
+        }
+    }
+
+    /** Запросы DNS-модуля к DNS МГТУ — в прокси туннеля, без МГТУ — сразу в block. */
+    @Test
+    public void bmstuDnsRule() throws Exception {
+        XrayConfig.BmstuRoute route = new XrayConfig.BmstuRoute(1, "u", "p");
+        assertEquals("bmstu", bmstuDnsOutbound(build(REALITY, "reality-bmstu.json", route)));
+        assertEquals("bmstu", bmstuDnsOutbound(corpOnly(route)));
+        assertEquals("block", bmstuDnsOutbound(build(REALITY, "reality.json")));
+        assertEquals("block", bmstuDnsOutbound(corpOnly(null)));
+    }
+
+    /** Внутренние сайты МГТУ могут иметь частный адрес: правило bmstu.ru раньше «частные сети напрямую». */
+    @Test
+    public void bmstuRouteBeforePrivateNetworks() throws Exception {
+        JSONArray rules = build(REALITY, "reality-bmstu.json", new XrayConfig.BmstuRoute(1, "u", "p"))
+                .getJSONObject("routing").getJSONArray("rules");
+        int bmstuIndex = -1, privateIndex = -1;
+        for (int i = 0; i < rules.length(); i++) {
+            JSONObject r = rules.getJSONObject(i);
+            if (bmstuIndex < 0 && r.has("domain") && r.getJSONArray("domain").toString().contains("bmstu.ru")
+                    && "bmstu".equals(r.getString("outboundTag"))) bmstuIndex = i;
+            if (privateIndex < 0 && r.has("ip") && r.getJSONArray("ip").toString().contains("10.0.0.0/8")) privateIndex = i;
+        }
+        assertTrue(bmstuIndex >= 0 && privateIndex >= 0 && bmstuIndex < privateIndex);
+    }
+
+    private static JSONObject corpOnly(XrayConfig.BmstuRoute bmstu) throws Exception {
+        return new JSONObject(XrayConfig.build(null, null, "192.168.0.1", Arrays.asList("bmstu.example"), bmstu));
+    }
+
+    /** Выход правила для запросов DNS-модуля к DNS МГТУ; правило должно быть первым. */
+    private static String bmstuDnsOutbound(JSONObject config) throws Exception {
+        JSONArray rules = config.getJSONObject("routing").getJSONArray("rules");
+        for (int i = 0; i < rules.length(); i++) {
+            JSONObject r = rules.getJSONObject(i);
+            JSONArray ip = r.optJSONArray("ip");
+            if (ip != null && ip.toString().contains(XrayConfig.BMSTU_DNS_ADDRESS)) {
+                assertEquals("правило DNS МГТУ — первое", 0, i);
+                assertEquals("[\"dns-internal\"]", r.getJSONArray("inboundTag").toString());
+                return r.getString("outboundTag");
+            }
+        }
+        throw new AssertionError("нет правила для DNS МГТУ");
+    }
+
     private static JSONObject build(String url, String fileName) throws Exception {
         return build(url, fileName, null);
     }

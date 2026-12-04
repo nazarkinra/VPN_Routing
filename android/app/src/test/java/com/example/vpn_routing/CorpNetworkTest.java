@@ -32,23 +32,28 @@ public class CorpNetworkTest {
                 String address = s.getString("address");
                 boolean plain = !address.contains("://");
                 if (plain) assertEquals("обычный DNS только от сети", "195.19.33.202", address);
-                assertTrue("у каждого сервера тайм-аут", s.getInt("timeoutMs") <= 3000);
+                // DNS МГТУ — по TCP через туннель, ему дано больше времени
+                int limit = address.equals(BMSTU_DNS) ? XrayConfig.BMSTU_DNS_TIMEOUT_MS : 3000;
+                assertTrue("у каждого сервера тайм-аут", s.getInt("timeoutMs") <= limit);
             }
         }
     }
 
-    /** DNS сети — первым для российских доменов, затем запасные TCP и DoH в обход туннеля. */
+    /** DNS МГТУ для bmstu.ru, затем DNS сети для российских доменов, затем запасные TCP и DoH в обход туннеля. */
     @Test
     public void networkDnsFirstThenTcpAndDoh() throws Exception {
         JSONArray servers = config("195.19.33.202").getJSONObject("dns").getJSONArray("servers");
-        assertEquals("195.19.33.202", servers.getJSONObject(0).getString("address"));
-        assertEquals("tcp+local://77.88.8.8", servers.getJSONObject(1).getString("address"));
-        assertEquals("https+local://1.1.1.1/dns-query", servers.getJSONObject(2).getString("address"));
+        assertEquals(BMSTU_DNS, servers.getJSONObject(0).getString("address"));
+        assertEquals("195.19.33.202", servers.getJSONObject(1).getString("address"));
+        assertEquals("tcp+local://77.88.8.8", servers.getJSONObject(2).getString("address"));
+        assertEquals("https+local://1.1.1.1/dns-query", servers.getJSONObject(3).getString("address"));
         // Остальные домены — через VPN
-        assertEquals("tcp://8.8.8.8", servers.getJSONObject(3).getString("address"));
-        assertEquals("https://1.1.1.1/dns-query", servers.getJSONObject(4).getString("address"));
-        assertFalse(servers.getJSONObject(3).has("domains"));
+        assertEquals("tcp://8.8.8.8", servers.getJSONObject(4).getString("address"));
+        assertEquals("https://1.1.1.1/dns-query", servers.getJSONObject(5).getString("address"));
+        assertFalse(servers.getJSONObject(4).has("domains"));
     }
+
+    private static final String BMSTU_DNS = "tcp://" + XrayConfig.BMSTU_DNS_ADDRESS + ":53";
 
     /** Без DNS сети нет и правила «DNS-модуль → напрямую» с пустым списком адресов. */
     @Test
@@ -135,10 +140,11 @@ public class CorpNetworkTest {
         }
         String[] want = {"195.19.33.202", "tcp+local://77.88.8.8", "https+local://1.1.1.1/dns-query"};
         JSONArray servers = c.getJSONObject("dns").getJSONArray("servers");
-        assertEquals(want.length, servers.length());
+        assertEquals("первым — DNS МГТУ", BMSTU_DNS, servers.getJSONObject(0).getString("address"));
+        assertEquals(want.length + 1, servers.length());
         for (int i = 0; i < want.length; i++) {
-            assertEquals(want[i], servers.getJSONObject(i).getString("address"));
-            assertFalse("DNS для всех доменов", servers.getJSONObject(i).has("domains"));
+            assertEquals(want[i], servers.getJSONObject(i + 1).getString("address"));
+            assertFalse("DNS для всех доменов", servers.getJSONObject(i + 1).has("domains"));
         }
         JSONArray rules = c.getJSONObject("routing").getJSONArray("rules");
         int bmstu = 0, block = 0;
@@ -147,7 +153,7 @@ public class CorpNetworkTest {
             if (tag.equals("bmstu")) bmstu++;
             if (tag.equals("block")) block++;
         }
-        assertEquals("маршрут bmstu.ru в туннель", 1, bmstu);
+        assertEquals("маршрут bmstu.ru и DNS МГТУ в туннель", 2, bmstu);
         assertEquals("блокируется только QUIC к МГТУ", 1, block);
     }
 }

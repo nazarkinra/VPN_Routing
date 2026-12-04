@@ -72,10 +72,11 @@ public class UpdateAndBuiltinsTest {
             JSONArray d = rules.getJSONObject(i).optJSONArray("domain");
             assertTrue("нет правил с пустым списком доменов", d == null || d.length() > 0);
         }
-        // Без доменов DNS сети не нужен: остаётся только DNS через VPN
+        // Без доменов DNS сети не нужен: остаются только DNS МГТУ (для bmstu.ru) и DNS через VPN
         JSONArray servers = c.getJSONObject("dns").getJSONArray("servers");
-        assertEquals(RoutingRules.PROXY_DNS.size(), servers.length());
-        for (int i = 0; i < servers.length(); i++) {
+        assertEquals(RoutingRules.PROXY_DNS.size() + 1, servers.length());
+        assertEquals("tcp://" + XrayConfig.BMSTU_DNS_ADDRESS + ":53", servers.getJSONObject(0).getString("address"));
+        for (int i = 1; i < servers.length(); i++) {
             assertFalse(servers.getJSONObject(i).has("domains"));
         }
     }

@@ -193,10 +193,11 @@ func (t *Tunnel) Start(ovpn, username, password, remoteIP, probeAddr string, pro
 		go t.probe(ctx, probeAddr)
 	}
 
-	proxy.s.attach(tnet)
+	dns := vtun.DNSServers()
+	proxy.s.attach(tnet, dns)
 	t.closers = append(t.closers, func() { proxy.s.detach(tnet) })
 	t.up = true
-	t.log.Infof("туннель поднят: адрес %s", local)
+	t.log.Infof("туннель поднят: адрес %s, DNS %v", local, dns)
 	return nil
 }
 

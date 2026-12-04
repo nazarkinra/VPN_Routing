@@ -25,7 +25,32 @@ public final class XrayConfig {
     /** Домены, которые идут через VPN МГТУ (как правило bmstu-active на Pi). */
     public static final String BMSTU_DOMAIN = "bmstu.ru";
 
+    /**
+     * Адрес, под которым в конфиге значится DNS МГТУ: запросы к нему по TCP идут в прокси туннеля МГТУ,
+     * а тот подставляет настоящий DNS, выданный сервером OpenVPN (bmstuvpn.DNSAlias). Внутренние имена
+     * (sup.bmstu.ru, skv.bmstu.ru) есть только в нём (issue #16). Сервер в конфиге есть всегда; без МГТУ
+     * запросы к нему сразу отклоняются, и Xray спрашивает следующий DNS. 192.0.2.0/24 — адреса для
+     * документации (RFC 5737), в сетях их не бывает.
+     */
+    public static final String BMSTU_DNS_ADDRESS = "192.0.2.54";
+
+    /** Тайм-аут DNS МГТУ: запрос идёт через туннель, а прокси перебирает DNS МГТУ по 2 с на каждый. */
+    static final int BMSTU_DNS_TIMEOUT_MS = 5000;
+
     private XrayConfig() {
+    }
+
+    /**
+     * DNS МГТУ только для домена bmstu.ru. skipFallback: без него Xray спрашивал бы этот сервер (первый в
+     * списке) и для всех остальных имён. Если DNS МГТУ недоступен, имена bmstu.ru всё равно разрешают
+     * следующие серверы: skipFallback исключает сервер только из запасных для чужих доменов.
+     */
+    private static JSONObject bmstuDnsServer() throws JSONException {
+        return new JSONObject()
+                .put("address", "tcp://" + BMSTU_DNS_ADDRESS + ":53")
+                .put("timeoutMs", BMSTU_DNS_TIMEOUT_MS)
+                .put("domains", new JSONArray().put("domain:" + BMSTU_DOMAIN))
+                .put("skipFallback", true);
     }
 
     /** Локальный SOCKS-прокси туннеля МГТУ. */
@@ -133,7 +158,7 @@ public final class XrayConfig {
 
     /** DNS без основного VPN: все домены через DNS сети, затем запасные (TCP и DoH напрямую). */
     private static JSONObject directDns(String localDns) throws JSONException {
-        JSONArray servers = new JSONArray();
+        JSONArray servers = new JSONArray().put(bmstuDnsServer());
         if (localDns != null && !localDns.isEmpty()) servers.put(dnsServer(localDns).put("port", 53));
         for (String address : RoutingRules.FALLBACK_LOCAL_DNS) servers.put(dnsServer(address));
         return new JSONObject()
@@ -179,7 +204,7 @@ public final class XrayConfig {
     private static JSONObject dns(String localDns, List<String> directDomains, List<String> userDomains)
             throws JSONException {
         JSONArray domains = domainList(directDomains, userDomains);
-        JSONArray servers = new JSONArray();
+        JSONArray servers = new JSONArray().put(bmstuDnsServer());
         // Российские домены и исключения — через DNS текущей сети (как local-dns на Pi): он работает
         // в любой сети, в том числе корпоративной. Запасные — по TCP и DoH, не по UDP 53.
         // Без доменов такие серверы стали бы общими, поэтому при пустом списке они не добавляются.
@@ -216,6 +241,10 @@ public final class XrayConfig {
             throws JSONException {
         JSONArray rules = new JSONArray();
 
+        // DNS МГТУ — в прокси туннеля МГТУ; без МГТУ запрос сразу отклоняется (blackhole закрывает соединение)
+        rules.put(rule().put("inboundTag", new JSONArray().put("dns-internal"))
+                .put("ip", new JSONArray().put(BMSTU_DNS_ADDRESS)).put("outboundTag", bmstu ? "bmstu" : "block"));
+
         // Запросы самого DNS-модуля к DNS сети идут напрямую, к 8.8.8.8 — через VPN (правило по умолчанию)
         JSONArray localDnsIps = new JSONArray();
         for (String address : localDnsServers(localDns)) localDnsIps.put(address);
@@ -229,7 +258,9 @@ public final class XrayConfig {
                 .put("port", "53").put("outboundTag", "dns-out"));
 
         // Сайты МГТУ — через туннель университета. Как на Pi, маршрутизируются только сайты:
-        // домен известен из HTTP и TLS, поэтому только TCP
+        // домен известен из HTTP и TLS, поэтому только TCP. Раньше правила «локальные сети напрямую»: у
+        // внутренних сайтов (sup.bmstu.ru) может быть адрес из частной сети, и они уходили бы мимо туннеля
+        // (issue #16)
         if (bmstu) {
             rules.put(rule().put("domain", new JSONArray().put("domain:" + BMSTU_DOMAIN))
                     .put("network", "tcp").put("outboundTag", "bmstu"));
